@@ -1,0 +1,522 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  CLASSIFICATION_META,
+  FISCHER_BYRNE_PGN,
+  KASPAROV_TOPALOV_PGN,
+  MORPHY_OPERA_PGN,
+  ORDERED_CLASSIFICATIONS,
+  appendUniqueGames,
+  classifyMove,
+  computeMaterialFromFen,
+  computeReviewSummary,
+  countLegalMoves,
+  evalToBarPercent,
+  evalToWinPercent,
+  extractChessComArchiveYm,
+  formatEvalScore,
+  generateMoveExplanation,
+  parseChessComGames,
+  parseLichessNdjson,
+  parsePgnGame,
+  resolveEndgameOutcome,
+  resolveQueriedGameOutcome,
+  uciListToSan,
+} from './chessLogic';
+import { LICHESS_SOUND_URLS, SOUND_LEVELS } from './sound';
+import { evaluatePositionFallback, parseUciInfoLine } from './uciParser';
+
+test('parses Kasparov vs Topalov 1999 PGN cleanly', () => {
+  const game = parsePgnGame(KASPAROV_TOPALOV_PGN);
+  assert.equal(game.metadata.white, 'Garry Kasparov');
+  assert.equal(game.metadata.black, 'Veselin Topalov');
+  assert.equal(game.metadata.whiteElo, '2812');
+  assert.equal(game.metadata.result, '1-0');
+  assert.equal(game.metadata.eco, 'B07');
+  assert.equal(game.moves.length, 87); // 44. Qa7 is ply 87
+  assert.equal(game.moves[0].san, 'e4');
+  assert.equal(game.moves[0].uci, 'e2e4');
+  assert.equal(game.moves[46].san, 'Rxd4'); // 24. Rxd4!!
+});
+
+test('parses Fischer vs Byrne and Morphy Opera Game PGNs', () => {
+  const fischer = parsePgnGame(FISCHER_BYRNE_PGN);
+  assert.equal(fischer.metadata.result, '0-1');
+  assert.equal(fischer.moves.at(-1)?.isCheckmate, true);
+
+  const morphy = parsePgnGame(MORPHY_OPERA_PGN);
+  assert.equal(morphy.metadata.result, '1-0');
+  assert.equal(morphy.moves.length, 33);
+  assert.equal(morphy.moves.at(-1)?.san, 'Rd8#');
+});
+
+test('rejects empty or malformed PGNs with descriptive errors', () => {
+  assert.throws(() => parsePgnGame('   '), /不能为空/);
+  assert.throws(() => parsePgnGame('1. e4 e5 2. Qh9??'), /无法解析|有效走法/);
+});
+
+test('computes material balance and captured pieces accurately', () => {
+  const start = computeMaterialFromFen('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
+  assert.equal(start.whiteAdvantage, 0);
+  assert.equal(start.whiteCaptured.length, 0);
+  assert.equal(start.blackCaptured.length, 0);
+
+  // White missing queen, Black missing rook -> White is -4
+  const mid = computeMaterialFromFen('rnbqkbn1/pppppppp/8/8/8/8/PPPPPPPP/RNB1KBNR w KQq - 0 1');
+  assert.equal(mid.whiteAdvantage, -4);
+  assert.deepEqual(mid.whiteCaptured, ['r']);
+  assert.deepEqual(mid.blackCaptured, ['q']);
+});
+
+test('converts evaluations to win%, bar%, and formatted labels', () => {
+  assert.equal(formatEvalScore({ cp: 142, mate: null }), '+1.4');
+  assert.equal(formatEvalScore({ cp: -86, mate: null }), '-0.9');
+  assert.equal(formatEvalScore({ cp: 2, mate: null }), '0.0');
+  assert.equal(formatEvalScore({ cp: null, mate: 3 }), 'M3');
+  assert.equal(formatEvalScore({ cp: null, mate: -2 }), '-M2');
+
+  const eqWin = evalToWinPercent({ cp: 0, mate: null });
+  assert.ok(Math.abs(eqWin - 50) < 0.01);
+  assert.equal(evalToBarPercent({ cp: null, mate: 1 }), 100);
+  assert.equal(evalToBarPercent({ cp: null, mate: -1 }), 0);
+});
+
+test('converts UCI lines to SAN cleanly', () => {
+  const san = uciListToSan('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', [
+    'e2e4',
+    'e7e5',
+    'g1f3',
+    'b8c6',
+  ]);
+  assert.deepEqual(san, ['e4', 'e5', 'Nf3', 'Nc6']);
+});
+
+test('classifies best, brilliant, interesting, miss, and blunder moves properly', () => {
+  assert.deepEqual(ORDERED_CLASSIFICATIONS, [
+    'brilliant',
+    'great',
+    'book',
+    'best',
+    'excellent',
+    'good',
+    'interesting',
+    'inaccuracy',
+    'mistake',
+    'miss',
+    'blunder',
+  ]);
+
+  const best = classifyMove({
+    evalBefore: { cp: 50, mate: null, depth: 12, pvUci: ['e2e4'], pvSan: ['e4'], multipv: 1 },
+    evalAfter: { cp: 55, mate: null, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
+    color: 'w',
+    playedUci: 'e2e4',
+    bestMoveUci: 'e2e4',
+    moveNumber: 10,
+  });
+  assert.equal(best.classification, 'best');
+
+  const brilliant = classifyMove({
+    evalBefore: { cp: 100, mate: null, depth: 12, pvUci: ['d1d4'], pvSan: ['Rxd4'], multipv: 1 },
+    evalAfter: { cp: 120, mate: null, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
+    color: 'w',
+    playedUci: 'd1d4',
+    bestMoveUci: 'd1d4',
+    moveNumber: 24,
+    isSacrifice: true,
+  });
+  assert.equal(brilliant.classification, 'brilliant');
+
+  const interesting = classifyMove({
+    evalBefore: { cp: 60, mate: null, depth: 12, pvUci: ['g1f3'], pvSan: ['Nf3'], multipv: 1 },
+    evalAfter: { cp: 10, mate: null, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
+    color: 'w',
+    playedUci: 'd1h5',
+    bestMoveUci: 'g1f3',
+    moveNumber: 8,
+    isSacrifice: true,
+  });
+  assert.equal(interesting.classification, 'interesting');
+
+  const blunder = classifyMove({
+    evalBefore: { cp: 120, mate: null, depth: 12, pvUci: ['g1f3'], pvSan: ['Nf3'], multipv: 1 },
+    evalAfter: { cp: -450, mate: null, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
+    color: 'w',
+    playedUci: 'f2f3',
+    bestMoveUci: 'g1f3',
+    moveNumber: 12,
+  });
+  assert.equal(blunder.classification, 'blunder');
+  assert.ok(blunder.accuracy < 30);
+
+  const miss = classifyMove({
+    evalBefore: { cp: 380, mate: null, depth: 12, pvUci: ['d1h5'], pvSan: ['Qh5'], multipv: 1 },
+    evalAfter: { cp: 60, mate: null, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
+    color: 'w',
+    playedUci: 'a2a3',
+    bestMoveUci: 'd1h5',
+    moveNumber: 10,
+    prevOpponentClassification: 'blunder',
+    prevOpponentWinLoss: 28,
+  });
+  assert.equal(miss.classification, 'miss');
+
+  // Forced move (purely chess.moves().length === 1) — never penalized in accuracy
+  const forcedCheckFen = '6k1/5Q2/6K1/8/8/8/8/8 b - - 0 1';
+  assert.equal(countLegalMoves(forcedCheckFen), 1);
+  const forced = classifyMove({
+    evalBefore: { cp: 800, mate: null, depth: 10, pvUci: ['g8h8'], pvSan: ['Kh8'], multipv: 1 },
+    evalAfter: { cp: null, mate: 1, depth: 10, pvUci: [], pvSan: [], multipv: 1 },
+    color: 'b',
+    playedUci: 'g8h8',
+    bestMoveUci: 'g8h8',
+    moveNumber: 40,
+    legalMoveCount: 1,
+  });
+  assert.equal(forced.classification, 'forced');
+  assert.equal(forced.accuracy, 100);
+  assert.equal(forced.winLoss, 0);
+
+  // Huge eval gap with >1 legal move -> 'great' (NOT 'forced')
+  const greatNotForced = classifyMove({
+    evalBefore: { cp: 150, mate: null, depth: 10, pvUci: ['d1h5'], pvSan: ['Qh5'], multipv: 1 },
+    evalAfter: { cp: 200, mate: null, depth: 10, pvUci: [], pvSan: [], multipv: 1 },
+    color: 'w',
+    playedUci: 'd1h5',
+    bestMoveUci: 'd1h5',
+    secondBestEval: { cp: -180, mate: null, depth: 10, pvUci: ['a2a3'], pvSan: ['a3'], multipv: 2 },
+    moveNumber: 15,
+    legalMoveCount: 25,
+  });
+  assert.equal(greatNotForced.classification, 'great');
+});
+
+test('generates informative move explanations for blunders and brilliants', () => {
+  const game = parsePgnGame(MORPHY_OPERA_PGN);
+  const move = game.moves[9]; // 5... Nxd5 / etc
+  const blunderExplanation = generateMoveExplanation(
+    move,
+    {
+      ply: move.ply,
+      classification: 'blunder',
+      evalBefore: { cp: 20, mate: null, depth: 7, pvUci: [], pvSan: [], multipv: 1 },
+      evalAfter: { cp: null, mate: 2, depth: 7, pvUci: [], pvSan: [], multipv: 1 },
+      bestMoveUci: 'c7c6',
+      bestMoveSan: 'c6',
+      winPctBefore: 50,
+      winPctAfter: 0,
+      winLoss: 50,
+      cpLoss: 900,
+      accuracy: 0,
+    },
+    'Philidor Defense'
+  );
+  assert.ok(blunderExplanation.includes('M2'));
+  assert.ok(blunderExplanation.includes('c6'));
+
+  assert.equal(CLASSIFICATION_META.brilliant.zhLabel, '妙着');
+  assert.equal(CLASSIFICATION_META.great.zhLabel, '佳着');
+  assert.equal(CLASSIFICATION_META.book.zhLabel, '谱着');
+  assert.equal(CLASSIFICATION_META.interesting.zhLabel, '趣着');
+  assert.equal(CLASSIFICATION_META.inaccuracy.zhLabel, '疑着');
+  assert.equal(CLASSIFICATION_META.mistake.zhLabel, '错着');
+  assert.equal(CLASSIFICATION_META.miss.zhLabel, '错失良机');
+  assert.equal(CLASSIFICATION_META.miss.color, '#ff7769');
+
+  const bookExplanation = generateMoveExplanation(
+    game.moves[0],
+    {
+      ply: 1,
+      classification: 'book',
+      evalBefore: { cp: 20, mate: null, depth: 7, pvUci: [], pvSan: [], multipv: 1 },
+      evalAfter: { cp: 25, mate: null, depth: 7, pvUci: [], pvSan: [], multipv: 1 },
+      bestMoveUci: 'e2e4',
+      bestMoveSan: 'e4',
+      winPctBefore: 52,
+      winPctAfter: 52,
+      winLoss: 0,
+      cpLoss: 0,
+      accuracy: 100,
+    },
+    'Philidor Defense'
+  );
+  assert.ok(bookExplanation.includes('谱着'));
+
+  const forcedExplanation = generateMoveExplanation(
+    game.moves[10],
+    {
+      ply: 11,
+      classification: 'forced',
+      evalBefore: { cp: 200, mate: null, depth: 6, pvUci: [], pvSan: [], multipv: 1 },
+      evalAfter: { cp: 200, mate: null, depth: 6, pvUci: [], pvSan: [], multipv: 1 },
+      bestMoveUci: 'b8d7',
+      bestMoveSan: 'Nbd7',
+      winPctBefore: 25,
+      winPctAfter: 25,
+      winLoss: 0,
+      cpLoss: 0,
+      accuracy: 100,
+    }
+  );
+  assert.equal(forcedExplanation, '迫着（没有其他合法选择）。');
+  assert.equal(CLASSIFICATION_META.forced.zhLabel, '迫着');
+  assert.ok(!ORDERED_CLASSIFICATIONS.includes('forced'));
+});
+
+test('parses Stockfish UCI info lines and normalizes to White perspective', () => {
+  const blackTurnFen = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1';
+  const parsed = parseUciInfoLine(
+    'info depth 14 seldepth 18 multipv 1 score cp 42 nodes 12000 nps 240000 pv c7c5 g1f3',
+    blackTurnFen
+  );
+  assert.ok(parsed);
+  assert.equal(parsed.depth, 14);
+  assert.equal(parsed.cp, -42); // negated because Black is to move
+  assert.deepEqual(parsed.pvSan, ['c5', 'Nf3']);
+});
+
+test('fallback evaluator returns valid candidate lines', () => {
+  const lines = evaluatePositionFallback('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', 2);
+  assert.equal(lines.length, 2);
+  assert.ok(lines[0].pvUci[0].length >= 4);
+});
+
+test('parses Chess.com and Lichess API game payloads', () => {
+  const chessCom = parseChessComGames([
+    {
+      url: 'https://chess.com/game/1',
+      pgn: KASPAROV_TOPALOV_PGN,
+      time_control: '600+5',
+      end_time: 1700000000,
+      white: { username: 'Hikaru', rating: 3200, result: 'win' },
+      black: { username: 'Opponent', rating: 2900, result: 'resigned' },
+    },
+  ]);
+  assert.equal(chessCom.length, 1);
+  assert.equal(chessCom[0].result, '1-0');
+  assert.equal(chessCom[0].timeControl, '10+5');
+
+  const lichess = parseLichessNdjson(
+    JSON.stringify({
+      id: 'abc123',
+      pgn: MORPHY_OPERA_PGN,
+      winner: 'white',
+      createdAt: 1700000000000,
+      clock: { initial: 180, increment: 2 },
+      opening: { eco: 'C41', name: 'Philidor Defense' },
+      players: {
+        white: { user: { name: 'DrNykterstein' }, rating: 3100 },
+        black: { user: { name: 'Challenger' }, rating: 2800 },
+      },
+    })
+  );
+  assert.equal(lichess.length, 1);
+  assert.equal(lichess[0].white, 'DrNykterstein');
+  assert.equal(lichess[0].timeControl, '3+2');
+});
+
+test('computes review summary accuracy and key moments', () => {
+  const game = parsePgnGame(MORPHY_OPERA_PGN);
+  const summary = computeReviewSummary(
+    {
+      1: {
+        ply: 1,
+        classification: 'best',
+        evalBefore: { cp: 20, mate: null, depth: 10, pvUci: [], pvSan: [], multipv: 1 },
+        evalAfter: { cp: 25, mate: null, depth: 10, pvUci: [], pvSan: [], multipv: 1 },
+        bestMoveUci: 'e2e4',
+        bestMoveSan: 'e4',
+        winPctBefore: 52,
+        winPctAfter: 52,
+        winLoss: 0,
+        cpLoss: 0,
+        accuracy: 100,
+      },
+      2: {
+        ply: 2,
+        classification: 'blunder',
+        evalBefore: { cp: 25, mate: null, depth: 10, pvUci: [], pvSan: [], multipv: 1 },
+        evalAfter: { cp: 400, mate: null, depth: 10, pvUci: [], pvSan: [], multipv: 1 },
+        bestMoveUci: 'e7e5',
+        bestMoveSan: 'e5',
+        winPctBefore: 48,
+        winPctAfter: 18,
+        winLoss: 30,
+        cpLoss: 375,
+        accuracy: 25,
+      },
+      4: {
+        ply: 4,
+        classification: 'forced',
+        evalBefore: { cp: 400, mate: null, depth: 10, pvUci: [], pvSan: [], multipv: 1 },
+        evalAfter: { cp: 400, mate: null, depth: 10, pvUci: [], pvSan: [], multipv: 1 },
+        bestMoveUci: 'g4f3',
+        bestMoveSan: 'Bxf3',
+        winPctBefore: 18,
+        winPctAfter: 18,
+        winLoss: 0,
+        cpLoss: 0,
+        accuracy: 100,
+      },
+    },
+    game.moves
+  );
+  assert.equal(summary.whiteAccuracy, 100);
+  // Forced move (ply 4) must NOT affect Black's accuracy average (stays 25, not 62.5)
+  assert.equal(summary.blackAccuracy, 25);
+  assert.deepEqual(summary.keyMoments, [2]);
+});
+
+test('resolves endgame outcomes for checkmate, stalemate, draw, timeout, resignation, and abandonment', () => {
+  const morphy = parsePgnGame(MORPHY_OPERA_PGN);
+  const mateOutcome = resolveEndgameOutcome(morphy.metadata, morphy.moves.at(-1)!.fen);
+  assert.deepEqual(mateOutcome, {
+    result: '1-0',
+    winner: 'w',
+    loser: 'b',
+    reason: 'checkmate',
+  });
+
+  const fischer = parsePgnGame(FISCHER_BYRNE_PGN);
+  const blackMate = resolveEndgameOutcome(fischer.metadata, fischer.moves.at(-1)!.fen);
+  assert.deepEqual(blackMate, {
+    result: '0-1',
+    winner: 'b',
+    loser: 'w',
+    reason: 'checkmate',
+  });
+
+  const stalemateFen = '7k/5Q2/6K1/8/8/8/8/8 b - - 0 1';
+  const stalemate = resolveEndgameOutcome({ result: '1/2-1/2' }, stalemateFen);
+  assert.deepEqual(stalemate, {
+    result: '1/2-1/2',
+    winner: null,
+    loser: null,
+    reason: 'stalemate',
+  });
+
+  const kasparov = parsePgnGame(KASPAROV_TOPALOV_PGN);
+  const resign = resolveEndgameOutcome(kasparov.metadata, kasparov.moves.at(-1)!.fen);
+  assert.deepEqual(resign, {
+    result: '1-0',
+    winner: 'w',
+    loser: 'b',
+    reason: 'resignation',
+  });
+
+  const timeoutPgn = parsePgnGame(`[Event "Blitz"]
+[White "A"]
+[Black "B"]
+[Result "0-1"]
+[Termination "B won on time"]
+
+1. e4 e5 0-1`);
+  assert.equal(timeoutPgn.metadata.termination, 'B won on time');
+  assert.deepEqual(resolveEndgameOutcome(timeoutPgn.metadata, timeoutPgn.moves.at(-1)!.fen), {
+    result: '0-1',
+    winner: 'b',
+    loser: 'w',
+    reason: 'timeout',
+  });
+
+  const abandon = resolveEndgameOutcome(
+    { result: '1-0', termination: 'White won - game abandoned' },
+    kasparov.moves[5].fen
+  );
+  assert.equal(abandon?.reason, 'abandonment');
+  assert.equal(abandon?.winner, 'w');
+});
+
+test('uses official Lichess standard sound URLs with balanced loudness', () => {
+  for (const url of Object.values(LICHESS_SOUND_URLS)) {
+    assert.ok(url.startsWith('https://lichess1.org/assets/sound/standard/'));
+    assert.ok(url.endsWith('.mp3'));
+  }
+  const vols = Object.values(SOUND_LEVELS);
+  for (const v of vols) {
+    assert.ok(v >= 0.7 && v <= 1.0, `Expected balanced sound volume, got ${v}`);
+  }
+  assert.ok(
+    Math.abs(SOUND_LEVELS.move - SOUND_LEVELS.capture) <= 0.1,
+    'Move and capture Lichess sound volumes should be closely balanced'
+  );
+});
+
+test('resolves queried user color and win/loss/draw outcome without termination method text', () => {
+  assert.deepEqual(
+    resolveQueriedGameOutcome({ white: 'Hikaru', black: 'Magnus', result: '1-0' }, 'hikaru'),
+    { playerColor: 'w', colorLabel: '白棋', outcome: 'win', outcomeLabel: '胜' }
+  );
+  assert.deepEqual(
+    resolveQueriedGameOutcome({ white: 'Hikaru', black: 'Magnus', result: '1-0' }, 'MAGNUS'),
+    { playerColor: 'b', colorLabel: '黑棋', outcome: 'loss', outcomeLabel: '负' }
+  );
+  assert.deepEqual(
+    resolveQueriedGameOutcome({ white: 'Hikaru', black: 'Magnus', result: '0-1' }, 'magnus'),
+    { playerColor: 'b', colorLabel: '黑棋', outcome: 'win', outcomeLabel: '胜' }
+  );
+  assert.deepEqual(
+    resolveQueriedGameOutcome({ white: 'Hikaru', black: 'Magnus', result: '1/2-1/2' }, 'hikaru'),
+    { playerColor: 'w', colorLabel: '白棋', outcome: 'draw', outcomeLabel: '和棋' }
+  );
+  assert.equal(
+    resolveQueriedGameOutcome({ white: 'Hikaru', black: 'Magnus', result: '1-0' }, 'other'),
+    null
+  );
+});
+
+test('supports full Chess.com parsing without 20-game cap, timestampMs, deduplication, and archive YM extraction', () => {
+  const rawGames = Array.from({ length: 45 }, (_, i) => ({
+    url: `https://chess.com/game/${i + 1}`,
+    pgn: KASPAROV_TOPALOV_PGN,
+    time_control: '180+2',
+    end_time: 1700000000 + i * 600,
+    white: { username: 'Hikaru', rating: 3200, result: 'win' },
+    black: { username: 'Opponent', rating: 2900, result: 'resigned' },
+  }));
+  const parsed = parseChessComGames(rawGames);
+  assert.equal(parsed.length, 45);
+  assert.equal(parsed[0].id, 'https://chess.com/game/45');
+  assert.equal(parsed[0].timestampMs, (1700000000 + 44 * 600) * 1000);
+  assert.equal(parseChessComGames(rawGames, 10).length, 10);
+
+  const ndjson = [
+    JSON.stringify({
+      id: 'l1',
+      pgn: MORPHY_OPERA_PGN,
+      winner: 'white',
+      createdAt: 1700000500000,
+      players: { white: { user: { name: 'A' }, rating: 2500 }, black: { user: { name: 'B' }, rating: 2400 } },
+    }),
+    JSON.stringify({
+      id: 'l2',
+      pgn: MORPHY_OPERA_PGN,
+      winner: 'black',
+      createdAt: 1700000100000,
+      players: { white: { user: { name: 'A' }, rating: 2500 }, black: { user: { name: 'B' }, rating: 2400 } },
+    }),
+  ].join('\n');
+  const lichess = parseLichessNdjson(ndjson);
+  assert.equal(lichess[0].timestampMs, 1700000500000);
+  assert.equal(lichess[1].timestampMs, 1700000100000);
+
+  const { merged, addedCount } = appendUniqueGames(parsed.slice(0, 20), [
+    parsed[19],
+    parsed[20],
+    parsed[21],
+  ]);
+  assert.equal(addedCount, 2);
+  assert.equal(merged.length, 22);
+
+  assert.equal(
+    extractChessComArchiveYm('https://api.chess.com/pub/player/hikaru/games/2025/09'),
+    '2025/09'
+  );
+  assert.equal(
+    extractChessComArchiveYm('https://api.chess.com/pub/player/hikaru/games/2025/13'),
+    null
+  );
+});
+
+
+

@@ -1,0 +1,1224 @@
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Chess } from 'chess.js';
+import type {
+  BoardThemeId,
+  EndgameOutcome,
+  EngineArrow,
+  MoveClassification,
+  PieceColor,
+  PieceType,
+  UserAnnotationColor,
+  UserArrow,
+} from '../types/chess';
+import { BOARD_THEMES } from '../utils/settings';
+import { CLASSIFICATION_META } from '../utils/chessLogic';
+import { ChessPieceSvg } from './ChessPieces';
+import { ClassificationBadge } from './ClassificationBadge';
+import { EndgameKingBadge } from './EndgameKingBadge';
+
+interface ChessBoardProps {
+  fen: string;
+  boardKey?: string;
+  flipped: boolean;
+  boardTheme?: BoardThemeId;
+  interactive?: boolean;
+  lastMove?: { from: string; to: string } | null;
+  engineArrows?: EngineArrow[];
+  showBestMoveArrow?: boolean;
+  classification?: MoveClassification | null;
+  classificationKey?: string | number;
+  endgameOutcome?: EndgameOutcome | null;
+  onMove: (from: string, to: string, promotion?: PieceType) => boolean;
+}
+
+const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1'];
+
+function squareToCoords(sq: string, flipped: boolean): { col: number; row: number } {
+  const fileIdx = FILES.indexOf(sq[0]);
+  const rankIdx = RANKS.indexOf(sq[1]);
+  if (flipped) {
+    return { col: 7 - fileIdx, row: 7 - rankIdx };
+  }
+  return { col: fileIdx, row: rankIdx };
+}
+
+function coordsToSquare(col: number, row: number, flipped: boolean): string {
+  const fileIdx = flipped ? 7 - col : col;
+  const rankIdx = flipped ? 7 - row : row;
+  return `${FILES[fileIdx]}${RANKS[rankIdx]}`;
+}
+
+function getEngineArrowStyle(pvIndex: number) {
+  if (pvIndex === 1) {
+    return {
+      fill: '#4e9a24',
+      fillOpacity: 0.88,
+      stroke: 'rgba(255, 255, 255, 0.56)',
+      strokeWidth: 2.2,
+      shaftHalf: 7.2,
+      headLength: 32,
+      headWidth: 21,
+      notchDepth: 5.5,
+    };
+  }
+  if (pvIndex === 2) {
+    return {
+      fill: '#2d7cc4',
+      fillOpacity: 0.68,
+      stroke: 'rgba(255, 255, 255, 0.42)',
+      strokeWidth: 1.8,
+      shaftHalf: 5.4,
+      headLength: 27,
+      headWidth: 17.5,
+      notchDepth: 4.5,
+    };
+  }
+  return {
+    fill: '#d98a1c',
+    fillOpacity: 0.5,
+    stroke: 'rgba(255, 255, 255, 0.34)',
+    strokeWidth: 1.5,
+    shaftHalf: 4.4,
+    headLength: 24,
+    headWidth: 15.5,
+    notchDepth: 3.8,
+  };
+}
+
+function buildArrowPath(
+  fromSq: string,
+  toSq: string,
+  flipped: boolean,
+  style: ReturnType<typeof getEngineArrowStyle>,
+  pvIndex: number
+): string {
+  const start = squareToCoords(fromSq, flipped);
+  const end = squareToCoords(toSq, flipped);
+  const x1 = start.col * 100 + 50;
+  const y1 = start.row * 100 + 50;
+  const x2 = end.col * 100 + 50;
+  const y2 = end.row * 100 + 50;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const px = -uy;
+  const py = ux;
+
+  // Offset start slightly past piece body center and stop cleanly with margin before target center
+  const startOffset = Math.min(28 + (pvIndex - 1) * 1.5, len * 0.25);
+  const endMargin = Math.min(12, len * 0.11);
+  const sx = x1 + ux * startOffset;
+  const sy = y1 + uy * startOffset;
+  const tipX = x2 - ux * endMargin;
+  const tipY = y2 - uy * endMargin;
+  const usableLen = Math.max(24, Math.hypot(tipX - sx, tipY - sy));
+  const headLen = Math.min(style.headLength, usableLen * 0.56);
+  const headW = style.headWidth * (headLen / style.headLength);
+  const notch = Math.min(style.notchDepth, headLen * 0.22);
+  const baseX = tipX - ux * headLen;
+  const baseY = tipY - uy * headLen;
+  const neckX = baseX + ux * notch;
+  const neckY = baseY + uy * notch;
+  const tailCapX = sx - ux * style.shaftHalf * 0.75;
+  const tailCapY = sy - uy * style.shaftHalf * 0.75;
+
+  return [
+    `M ${sx + px * style.shaftHalf} ${sy + py * style.shaftHalf}`,
+    `L ${neckX + px * style.shaftHalf} ${neckY + py * style.shaftHalf}`,
+    `L ${baseX + px * headW} ${baseY + py * headW}`,
+    `L ${tipX} ${tipY}`,
+    `L ${baseX - px * headW} ${baseY - py * headW}`,
+    `L ${neckX - px * style.shaftHalf} ${neckY - py * style.shaftHalf}`,
+    `L ${sx - px * style.shaftHalf} ${sy - py * style.shaftHalf}`,
+    `Q ${tailCapX} ${tailCapY} ${sx + px * style.shaftHalf} ${sy + py * style.shaftHalf}`,
+    'Z',
+  ].join(' ');
+}
+
+function readLiveTranslatePx(el: HTMLElement): { x: number; y: number } | null {
+  const tr = getComputedStyle(el).transform;
+  if (!tr || tr === 'none') return null;
+  try {
+    const matrix = new DOMMatrixReadOnly(tr);
+    if (Number.isFinite(matrix.m41) && Number.isFinite(matrix.m42)) {
+      return { x: matrix.m41, y: matrix.m42 };
+    }
+  } catch {
+    // ignore malformed transform string
+  }
+  return null;
+}
+
+interface TrackedPiece {
+  id: string;
+  square: string;
+  color: PieceColor;
+  type: PieceType;
+  isNew?: boolean;
+}
+
+interface FadingCapturedPiece extends TrackedPiece {
+  fadeKey: string;
+}
+
+const SLIDE_DURATION_MS = 200;
+const SLIDE_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+const CAPTURE_FADE_MS = 190;
+
+const USER_ARROW_STYLES: Record<
+  UserAnnotationColor,
+  {
+    fill: string;
+    fillOpacity: number;
+    stroke: string;
+    strokeWidth: number;
+    shaftHalf: number;
+    headLength: number;
+    headWidth: number;
+    notchDepth: number;
+  }
+> = {
+  green: {
+    fill: '#15781b',
+    fillOpacity: 0.85,
+    stroke: 'rgba(255, 255, 255, 0.45)',
+    strokeWidth: 1.8,
+    shaftHalf: 7.4,
+    headLength: 32,
+    headWidth: 21,
+    notchDepth: 5,
+  },
+  red: {
+    fill: '#d63333',
+    fillOpacity: 0.86,
+    stroke: 'rgba(255, 255, 255, 0.48)',
+    strokeWidth: 1.8,
+    shaftHalf: 7.4,
+    headLength: 32,
+    headWidth: 21,
+    notchDepth: 5,
+  },
+  blue: {
+    fill: '#2b76d1',
+    fillOpacity: 0.86,
+    stroke: 'rgba(255, 255, 255, 0.48)',
+    strokeWidth: 1.8,
+    shaftHalf: 7.4,
+    headLength: 32,
+    headWidth: 21,
+    notchDepth: 5,
+  },
+  yellow: {
+    fill: '#e3a814',
+    fillOpacity: 0.9,
+    stroke: 'rgba(255, 255, 255, 0.5)',
+    strokeWidth: 1.8,
+    shaftHalf: 7.4,
+    headLength: 32,
+    headWidth: 21,
+    notchDepth: 5,
+  },
+};
+
+const USER_HIGHLIGHT_COLORS: Record<UserAnnotationColor, string> = {
+  green: 'rgba(21, 120, 27, 0.48)',
+  red: 'rgba(232, 62, 50, 0.52)',
+  blue: 'rgba(54, 134, 224, 0.50)',
+  yellow: 'rgba(235, 152, 30, 0.54)',
+};
+
+function getModifierAnnotationColor(
+  e: { shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean },
+  isHighlight: boolean
+): UserAnnotationColor {
+  if (e.shiftKey) return 'red';
+  if (e.altKey) return 'blue';
+  if (e.ctrlKey || e.metaKey) return 'yellow';
+  return isHighlight ? 'yellow' : 'green';
+}
+
+const ChessBoardInner: React.FC<ChessBoardProps> = ({
+  fen,
+  boardKey = 'default',
+  flipped,
+  boardTheme = 'lichess-brown',
+  interactive = true,
+  lastMove,
+  engineArrows = [],
+  showBestMoveArrow = true,
+  classification,
+  classificationKey,
+  endgameOutcome = null,
+  onMove,
+}) => {
+  const boardRef = useRef<HTMLDivElement | null>(null);
+  const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
+  const [fadingCaptured, setFadingCaptured] = useState<FadingCapturedPiece[]>([]);
+
+  // Strictly isolated user right-click annotations (never mixed with engineArrows)
+  const [userHighlights, setUserHighlights] = useState<Record<string, UserAnnotationColor>>({});
+  const [userArrows, setUserArrows] = useState<UserArrow[]>([]);
+  const [rightDrag, setRightDrag] = useState<{
+    from: string;
+    to: string | null;
+    color: UserAnnotationColor;
+    highlightColor: UserAnnotationColor;
+  } | null>(null);
+
+  const justDraggedMoveRef = useRef<string | null>(null);
+  const captureUidRef = useRef(0);
+  const captureTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  // Persistent DOM node & FLIP animation registries (never reset across turns)
+  const pieceNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const activeAnimsRef = useRef<Map<string, { anim: Animation; targetX: number; targetY: number }>>(
+    new Map()
+  );
+  const lastRestingPosRef = useRef<Map<string, { x: number; y: number }>>(new Map());
+  const prevBoardSizeRef = useRef<number>(0);
+
+  const themePalette = BOARD_THEMES[boardTheme] || BOARD_THEMES['lichess-brown'];
+
+  // Drag-and-drop piece state
+  const [dragState, setDragState] = useState<{
+    from: string;
+    color: PieceColor;
+    type: PieceType;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
+
+  // Pending pawn promotion modal
+  const [pendingPromotion, setPendingPromotion] = useState<{
+    from: string;
+    to: string;
+    color: PieceColor;
+  } | null>(null);
+
+  const clearUserAnnotations = useCallback(() => {
+    setUserHighlights((prev) => (Object.keys(prev).length === 0 ? prev : {}));
+    setUserArrows((prev) => (prev.length === 0 ? prev : []));
+    setRightDrag(null);
+  }, []);
+
+  // Clear transient interaction state AND all user right-click annotations on any FEN/game change
+  useEffect(() => {
+    setSelectedSquare(null);
+    setPendingPromotion(null);
+    setDragState(null);
+    clearUserAnnotations();
+  }, [fen, boardKey, interactive, clearUserAnnotations]);
+
+  const chess = useMemo(() => {
+    try {
+      return new Chess(fen);
+    } catch {
+      return new Chess();
+    }
+  }, [fen]);
+
+  const boardMatrix = useMemo(() => chess.board(), [chess]);
+  const turn = chess.turn();
+  const inCheck = chess.inCheck();
+
+  // Stable piece ID tracker (refs are updated ONLY in useEffect after commit, never during render)
+  const prevPiecesRef = useRef<TrackedPiece[]>([]);
+  const prevBoardKeyRef = useRef<string>(boardKey);
+  const prevFlippedRef = useRef<boolean>(flipped);
+  const pieceUidRef = useRef(0);
+
+  const { trackedPieces, capturedOutPieces, enableSlide } = useMemo(() => {
+    const currentCells: Array<{ square: string; color: PieceColor; type: PieceType }> = [];
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const p = boardMatrix[r][c];
+        if (p) {
+          currentCells.push({ square: `${FILES[c]}${RANKS[r]}`, color: p.color, type: p.type });
+        }
+      }
+    }
+
+    const isGameSwitch = prevBoardKeyRef.current !== boardKey;
+    const isFlipChange = prevFlippedRef.current !== flipped;
+    const prevPieces = isGameSwitch ? [] : prevPiecesRef.current;
+
+    if (prevPieces.length === 0) {
+      const initial: TrackedPiece[] = currentCells.map((cell) => ({
+        ...cell,
+        id: `p-${++pieceUidRef.current}`,
+      }));
+      return {
+        trackedPieces: initial,
+        capturedOutPieces: [] as TrackedPiece[],
+        enableSlide: false,
+      };
+    }
+
+    const prevBySquare = new Map<string, TrackedPiece>();
+    for (const p of prevPieces) prevBySquare.set(p.square, p);
+
+    const matchedIds = new Set<string>();
+    const assignedSquares = new Set<string>();
+    const result: TrackedPiece[] = [];
+    let movedCount = 0;
+
+    // 1. Keep stationary pieces with matching color & type
+    for (const cell of currentCells) {
+      const prev = prevBySquare.get(cell.square);
+      if (prev && prev.color === cell.color && prev.type === cell.type) {
+        result.push({ square: cell.square, color: cell.color, type: cell.type, id: prev.id });
+        matchedIds.add(prev.id);
+        assignedSquares.add(cell.square);
+      }
+    }
+
+    // 2. Match moved pieces by same color & type (closest square; handles normal moves, castling, jumps)
+    const leftoverPrev = prevPieces.filter((p) => !matchedIds.has(p.id));
+    const remainingCells = currentCells.filter((c) => !assignedSquares.has(c.square));
+    const stillUnmatchedCells: Array<{ square: string; color: PieceColor; type: PieceType }> = [];
+
+    for (const cell of remainingCells) {
+      const targetFile = FILES.indexOf(cell.square[0]);
+      const targetRank = RANKS.indexOf(cell.square[1]);
+
+      let bestIdx = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < leftoverPrev.length; i++) {
+        const cand = leftoverPrev[i];
+        if (cand.color !== cell.color || cand.type !== cell.type) continue;
+        const cf = FILES.indexOf(cand.square[0]);
+        const cr = RANKS.indexOf(cand.square[1]);
+        const dist = Math.hypot(targetFile - cf, targetRank - cr);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+
+      if (bestIdx >= 0) {
+        const [matched] = leftoverPrev.splice(bestIdx, 1);
+        result.push({ square: cell.square, color: cell.color, type: cell.type, id: matched.id });
+        movedCount++;
+      } else {
+        stillUnmatchedCells.push(cell);
+      }
+    }
+
+    // 3. Match pawn promotions (unmatched pawn -> newly promoted piece of same color on rank 1/8)
+    for (const cell of stillUnmatchedCells) {
+      const targetFile = FILES.indexOf(cell.square[0]);
+      const targetRank = RANKS.indexOf(cell.square[1]);
+      let promoIdx = -1;
+      let promoDist = Infinity;
+
+      if (cell.square[1] === '8' || cell.square[1] === '1') {
+        for (let i = 0; i < leftoverPrev.length; i++) {
+          const cand = leftoverPrev[i];
+          if (cand.color !== cell.color || cand.type !== 'p') continue;
+          const cf = FILES.indexOf(cand.square[0]);
+          const cr = RANKS.indexOf(cand.square[1]);
+          const dist = Math.hypot(targetFile - cf, targetRank - cr);
+          if (dist <= 1.5 && dist < promoDist) {
+            promoDist = dist;
+            promoIdx = i;
+          }
+        }
+      }
+
+      if (promoIdx >= 0) {
+        const [matched] = leftoverPrev.splice(promoIdx, 1);
+        result.push({ square: cell.square, color: cell.color, type: cell.type, id: matched.id });
+        movedCount++;
+      } else {
+        result.push({
+          square: cell.square,
+          color: cell.color,
+          type: cell.type,
+          id: `p-${++pieceUidRef.current}`,
+          isNew: !isFlipChange && !isGameSwitch,
+        });
+        movedCount++;
+      }
+    }
+
+    const wasJustDragged =
+      Boolean(lastMove && justDraggedMoveRef.current === `${lastMove.from}${lastMove.to}`);
+
+    const shouldSlide =
+      !isFlipChange && !isGameSwitch && !wasJustDragged && movedCount > 0 && movedCount <= 32;
+
+    const capturedOut = !isFlipChange && !isGameSwitch && movedCount > 0 ? leftoverPrev : [];
+
+    return {
+      trackedPieces: result,
+      capturedOutPieces: capturedOut,
+      enableSlide: shouldSlide,
+    };
+  }, [boardMatrix, boardKey, flipped, lastMove]);
+
+  // Clear all active capture timers on unmount
+  useEffect(() => {
+    const timers = captureTimersRef.current;
+    const anims = activeAnimsRef.current;
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+      for (const entry of anims.values()) entry.anim.cancel();
+      anims.clear();
+    };
+  }, []);
+
+  // Reset captured fade queue on game switch or board flip
+  useEffect(() => {
+    for (const timer of captureTimersRef.current.values()) clearTimeout(timer);
+    captureTimersRef.current.clear();
+    setFadingCaptured([]);
+  }, [boardKey, flipped]);
+
+  // Standard FLIP + Web Animations API sliding inside useLayoutEffect (runs before paint, GPU-composited)
+  useLayoutEffect(() => {
+    const boardEl = boardRef.current;
+    const boardSize = boardEl?.clientWidth || 0;
+    const sqSize = boardSize / 8;
+    const sizeChanged =
+      prevBoardSizeRef.current > 0 && Math.abs(prevBoardSizeRef.current - boardSize) > 1;
+    const isGameSwitch = prevBoardKeyRef.current !== boardKey;
+    const isFlipChange = prevFlippedRef.current !== flipped;
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    const shouldAnimate =
+      enableSlide && sqSize > 0 && !sizeChanged && !isGameSwitch && !isFlipChange && !reducedMotion;
+
+    const presentIds = new Set<string>();
+    const anims = activeAnimsRef.current;
+    const prevPosMap = lastRestingPosRef.current;
+
+    if (sqSize > 0) {
+      for (const p of trackedPieces) {
+        presentIds.add(p.id);
+        const { col, row } = squareToCoords(p.square, flipped);
+        const targetX = col * sqSize;
+        const targetY = row * sqSize;
+        const el = pieceNodesRef.current.get(p.id);
+        const activeEntry = anims.get(p.id);
+
+        if (!el) {
+          prevPosMap.set(p.id, { x: targetX, y: targetY });
+          continue;
+        }
+
+        if (!shouldAnimate) {
+          if (activeEntry) {
+            activeEntry.anim.cancel();
+            anims.delete(p.id);
+          }
+          prevPosMap.set(p.id, { x: targetX, y: targetY });
+          continue;
+        }
+
+        // If an animation for this piece is already heading to the exact same square, let it finish smoothly
+        if (
+          activeEntry &&
+          Math.abs(activeEntry.targetX - targetX) < 0.5 &&
+          Math.abs(activeEntry.targetY - targetY) < 0.5
+        ) {
+          prevPosMap.set(p.id, { x: targetX, y: targetY });
+          continue;
+        }
+
+        // Measure current live visual position (mid-flight if interrupting an active WAAPI animation)
+        let startPos: { x: number; y: number } | null = null;
+        if (activeEntry) {
+          startPos = readLiveTranslatePx(el);
+          activeEntry.anim.cancel();
+          anims.delete(p.id);
+        } else {
+          startPos = prevPosMap.get(p.id) ?? null;
+        }
+
+        prevPosMap.set(p.id, { x: targetX, y: targetY });
+
+        if (!startPos || p.isNew) continue;
+
+        const dx = startPos.x - targetX;
+        const dy = startPos.y - targetY;
+        if (Math.hypot(dx, dy) < 0.75) continue;
+
+        if (typeof el.animate === 'function') {
+          const anim = el.animate(
+            [
+              { transform: `translate3d(${startPos.x}px, ${startPos.y}px, 0)` },
+              { transform: `translate3d(${targetX}px, ${targetY}px, 0)` },
+            ],
+            {
+              duration: SLIDE_DURATION_MS,
+              easing: SLIDE_EASING,
+              fill: 'none',
+            }
+          );
+          anims.set(p.id, { anim, targetX, targetY });
+          const cleanup = () => {
+            if (anims.get(p.id)?.anim === anim) {
+              anims.delete(p.id);
+            }
+          };
+          anim.onfinish = cleanup;
+          anim.oncancel = cleanup;
+        }
+      }
+
+      // Clean up refs for captured / removed pieces
+      for (const id of Array.from(prevPosMap.keys())) {
+        if (!presentIds.has(id)) {
+          prevPosMap.delete(id);
+          const entry = anims.get(id);
+          if (entry) {
+            entry.anim.cancel();
+            anims.delete(id);
+          }
+        }
+      }
+      prevBoardSizeRef.current = boardSize;
+    }
+
+    prevPiecesRef.current = trackedPieces;
+    prevBoardKeyRef.current = boardKey;
+    prevFlippedRef.current = flipped;
+    justDraggedMoveRef.current = null;
+  }, [trackedPieces, enableSlide, boardKey, flipped]);
+
+  // Append captured pieces to an independent fade-out queue so rapid subsequent moves never abort fade-out
+  useEffect(() => {
+    if (capturedOutPieces.length === 0) return;
+
+    const entries: FadingCapturedPiece[] = capturedOutPieces.map((p) => ({
+      ...p,
+      fadeKey: `cap-${++captureUidRef.current}-${p.id}`,
+    }));
+
+    setFadingCaptured((prev) => [...prev, ...entries]);
+
+    for (const item of entries) {
+      const timer = setTimeout(() => {
+        captureTimersRef.current.delete(item.fadeKey);
+        setFadingCaptured((prev) => prev.filter((c) => c.fadeKey !== item.fadeKey));
+      }, CAPTURE_FADE_MS);
+      captureTimersRef.current.set(item.fadeKey, timer);
+    }
+  }, [capturedOutPieces]);
+
+  // Keep resting pixel positions synced on container resize so resizing never causes stale slides
+  useEffect(() => {
+    const boardEl = boardRef.current;
+    if (!boardEl || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const size = boardEl.clientWidth;
+      if (size <= 0 || Math.abs(size - prevBoardSizeRef.current) < 1) return;
+      const sq = size / 8;
+      prevBoardSizeRef.current = size;
+      for (const entry of activeAnimsRef.current.values()) {
+        entry.anim.cancel();
+      }
+      activeAnimsRef.current.clear();
+      for (const p of prevPiecesRef.current) {
+        const { col, row } = squareToCoords(p.square, prevFlippedRef.current);
+        lastRestingPosRef.current.set(p.id, { x: col * sq, y: row * sq });
+      }
+    });
+    observer.observe(boardEl);
+    return () => observer.disconnect();
+  }, []);
+
+  const checkedKingSquare = useMemo(() => {
+    if (!inCheck) return null;
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const piece = boardMatrix[r][c];
+        if (piece && piece.type === 'k' && piece.color === turn) {
+          return `${FILES[c]}${RANKS[r]}`;
+        }
+      }
+    }
+    return null;
+  }, [boardMatrix, inCheck, turn]);
+
+  const kingSquares = useMemo(() => {
+    const out: { w: string | null; b: string | null } = { w: null, b: null };
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const piece = boardMatrix[r][c];
+        if (piece && piece.type === 'k') {
+          out[piece.color] = `${FILES[c]}${RANKS[r]}`;
+        }
+      }
+    }
+    return out;
+  }, [boardMatrix]);
+
+  const activeSourceSquare = interactive ? dragState?.from || selectedSquare : null;
+
+  const legalTargets = useMemo(() => {
+    if (!interactive || !activeSourceSquare) {
+      return new Map<string, { isCapture: boolean; isPromotion: boolean }>();
+    }
+    const moves = chess.moves({ square: activeSourceSquare as never, verbose: true });
+    const map = new Map<string, { isCapture: boolean; isPromotion: boolean }>();
+    for (const m of moves) {
+      map.set(m.to, {
+        isCapture: Boolean(m.captured || m.flags.includes('e')),
+        isPromotion: Boolean(m.promotion),
+      });
+    }
+    return map;
+  }, [chess, activeSourceSquare, interactive]);
+
+  const getSquareFromPointer = useCallback(
+    (clientX: number, clientY: number): string | null => {
+      const el = boardRef.current;
+      if (!el) return null;
+      const rect = el.getBoundingClientRect();
+      if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) {
+        return null;
+      }
+      const col = Math.min(7, Math.max(0, Math.floor(((clientX - rect.left) / rect.width) * 8)));
+      const row = Math.min(7, Math.max(0, Math.floor(((clientY - rect.top) / rect.height) * 8)));
+      return coordsToSquare(col, row, flipped);
+    },
+    [flipped]
+  );
+
+  const attemptMove = useCallback(
+    (from: string, to: string, isDragDrop = false) => {
+      if (!interactive) return false;
+      const moves = chess.moves({ square: from as never, verbose: true }).filter((m) => m.to === to);
+      if (moves.length === 0) return false;
+      if (moves.some((m) => m.promotion)) {
+        setPendingPromotion({ from, to, color: turn });
+        return true;
+      }
+      if (isDragDrop) {
+        justDraggedMoveRef.current = `${from}${to}`;
+      }
+      const ok = onMove(from, to);
+      if (ok) {
+        setSelectedSquare(null);
+      } else {
+        justDraggedMoveRef.current = null;
+      }
+      return ok;
+    },
+    [chess, interactive, onMove, turn]
+  );
+
+  useEffect(() => {
+    if (!dragState) return;
+
+    const handleMove = (e: MouseEvent) => {
+      setDragState((prev) => (prev ? { ...prev, clientX: e.clientX, clientY: e.clientY } : null));
+    };
+
+    const handleUp = (e: MouseEvent) => {
+      if (e.button === 0) {
+        const targetSq = getSquareFromPointer(e.clientX, e.clientY);
+        if (targetSq && targetSq !== dragState.from) {
+          attemptMove(dragState.from, targetSq, true);
+        }
+        setDragState(null);
+      }
+    };
+
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+    };
+  }, [dragState, getSquareFromPointer, attemptMove]);
+
+  // Right-click drag to create/toggle user custom arrows or click to toggle square highlights
+  useEffect(() => {
+    if (!rightDrag) return;
+
+    const handleMove = (e: MouseEvent) => {
+      const sq = getSquareFromPointer(e.clientX, e.clientY);
+      setRightDrag((prev) => (prev && prev.to !== sq ? { ...prev, to: sq } : prev));
+    };
+
+    const handleUp = (e: MouseEvent) => {
+      if (e.button !== 2) return;
+      const targetSq = getSquareFromPointer(e.clientX, e.clientY);
+      if (targetSq) {
+        if (targetSq === rightDrag.from) {
+          const hlColor = rightDrag.highlightColor;
+          setUserHighlights((prev) => {
+            const next = { ...prev };
+            if (next[targetSq] === hlColor) {
+              delete next[targetSq];
+            } else {
+              next[targetSq] = hlColor;
+            }
+            return next;
+          });
+        } else {
+          const arrowColor = rightDrag.color;
+          setUserArrows((prev) => {
+            const existingIdx = prev.findIndex(
+              (a) => a.from === rightDrag.from && a.to === targetSq
+            );
+            if (existingIdx >= 0) {
+              const next = [...prev];
+              if (next[existingIdx].color === arrowColor) {
+                next.splice(existingIdx, 1);
+              } else {
+                next[existingIdx] = { from: rightDrag.from, to: targetSq, color: arrowColor };
+              }
+              return next;
+            }
+            return [...prev, { from: rightDrag.from, to: targetSq, color: arrowColor }];
+          });
+        }
+      }
+      setRightDrag(null);
+    };
+
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+    };
+  }, [rightDrag, getSquareFromPointer]);
+
+  const handleSquareMouseDown = (
+    e: React.MouseEvent,
+    square: string,
+    piece: { color: PieceColor; type: PieceType } | null
+  ) => {
+    // Right button: start highlight / arrow annotation (never affects engineArrows)
+    if (e.button === 2) {
+      e.preventDefault();
+      setRightDrag({
+        from: square,
+        to: square,
+        color: getModifierAnnotationColor(e, false),
+        highlightColor: getModifierAnnotationColor(e, true),
+      });
+      return;
+    }
+
+    if (e.button !== 0) return;
+
+    // Left-click anywhere on the board immediately clears all user right-click marks & arrows
+    clearUserAnnotations();
+
+    // In Review mode (interactive === false), lock piece dragging/moving
+    if (!interactive) {
+      return;
+    }
+
+    if (selectedSquare && selectedSquare !== square && legalTargets.has(square)) {
+      attemptMove(selectedSquare, square, false);
+      return;
+    }
+
+    if (piece && piece.color === turn) {
+      setSelectedSquare((prev) => (prev === square ? null : square));
+      setDragState({
+        from: square,
+        color: piece.color,
+        type: piece.type,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+    } else {
+      setSelectedSquare(null);
+    }
+  };
+
+  // Render secondary lines underneath primary best move arrow
+  const visibleEngineArrows = useMemo(() => {
+    if (!showBestMoveArrow || engineArrows.length === 0) return [];
+    return [...engineArrows].sort((a, b) => b.pvIndex - a.pvIndex);
+  }, [showBestMoveArrow, engineArrows]);
+
+  const classMeta = classification ? CLASSIFICATION_META[classification] : null;
+
+  const squares = useMemo(() => {
+    const out: Array<{
+      square: string;
+      isLight: boolean;
+      piece: { color: PieceColor; type: PieceType } | null;
+      row: number;
+      col: number;
+    }> = [];
+
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
+        const boardRow = flipped ? 7 - row : row;
+        const boardCol = flipped ? 7 - col : col;
+        const square = `${FILES[boardCol]}${RANKS[boardRow]}`;
+        const isLight = (boardRow + boardCol) % 2 === 0;
+        const piece = boardMatrix[boardRow][boardCol];
+        out.push({
+          square,
+          isLight,
+          piece: piece ? { color: piece.color, type: piece.type } : null,
+          row,
+          col,
+        });
+      }
+    }
+    return out;
+  }, [boardMatrix, flipped]);
+
+  return (
+    <div
+      ref={boardRef}
+      data-testid="chess-board"
+      data-interactive={interactive ? 'true' : 'false'}
+      onContextMenu={(e) => e.preventDefault()}
+      className="relative w-full h-full aspect-square select-none rounded-sm overflow-visible shadow-sm border border-[var(--border-subtle)]"
+    >
+      {/* 8x8 Square Grid (rounded corners clipped here so badges can safely overhang board edges) */}
+      <div className="grid grid-cols-8 grid-rows-8 w-full h-full rounded-sm overflow-hidden">
+        {squares.map(({ square, isLight, piece, row, col }) => {
+          const isLastMove = lastMove && (lastMove.from === square || lastMove.to === square);
+          const isSelected = interactive && selectedSquare === square;
+          const userHlColor = userHighlights[square];
+          const legalInfo = legalTargets.get(square);
+          const isCheckedKing = checkedKingSquare === square;
+
+          const baseBg = isLight ? themePalette.light : themePalette.dark;
+          const rankLabel = col === 0 ? square[1] : null;
+          const fileLabel = row === 7 ? square[0] : null;
+          const coordColor = isLight ? themePalette.coordOnLight : themePalette.coordOnDark;
+
+          const cursorClass = !interactive
+            ? 'cursor-default'
+            : piece?.color === turn
+              ? 'cursor-grab active:cursor-grabbing'
+              : legalInfo
+                ? 'cursor-pointer'
+                : 'cursor-default';
+
+          return (
+            <div
+              key={square}
+              data-square={square}
+              onMouseDown={(e) => handleSquareMouseDown(e, square, piece)}
+              className={`relative flex items-center justify-center ${cursorClass}`}
+              style={{ backgroundColor: baseBg }}
+            >
+              {/* Last move highlight */}
+              {isLastMove && (
+                <div
+                  className="absolute inset-0 pointer-events-none"
+                  style={{ backgroundColor: themePalette.lastMove }}
+                />
+              )}
+
+              {/* User right-click square highlight (strictly isolated from engine state) */}
+              {userHlColor && (
+                <div
+                  data-testid="user-highlight"
+                  data-highlight-square={square}
+                  data-highlight-color={userHlColor}
+                  className="absolute inset-0 pointer-events-none z-[5]"
+                  style={{ backgroundColor: USER_HIGHLIGHT_COLORS[userHlColor] }}
+                />
+              )}
+
+              {/* Selected square highlight */}
+              {isSelected && (
+                <div
+                  className="absolute inset-0 pointer-events-none"
+                  style={{ backgroundColor: 'rgba(20, 85, 30, 0.32)' }}
+                />
+              )}
+
+              {/* Check radial glow */}
+              {isCheckedKing && (
+                <div
+                  className="absolute inset-0 pointer-events-none"
+                  style={{
+                    background:
+                      'radial-gradient(ellipse at center, rgba(255,0,0,0.85) 0%, rgba(231,0,0,0.48) 45%, rgba(169,0,0,0) 75%)',
+                  }}
+                />
+              )}
+
+              {/* Rank coordinate (left edge) */}
+              {rankLabel && (
+                <span
+                  className="absolute top-0.5 left-1 text-[10px] font-bold leading-none pointer-events-none font-mono-tabular"
+                  style={{ color: coordColor }}
+                >
+                  {rankLabel}
+                </span>
+              )}
+
+              {/* File coordinate (bottom edge) */}
+              {fileLabel && (
+                <span
+                  className="absolute bottom-0.5 right-1 text-[10px] font-bold leading-none pointer-events-none font-mono-tabular"
+                  style={{ color: coordColor }}
+                >
+                  {fileLabel}
+                </span>
+              )}
+
+              {/* Legal move indicator */}
+              {legalInfo && !legalInfo.isCapture && (
+                <div
+                  data-legal-hint="true"
+                  className="w-[28%] h-[28%] rounded-full z-20 pointer-events-none"
+                  style={{ backgroundColor: 'rgba(20, 85, 30, 0.42)' }}
+                />
+              )}
+              {legalInfo && legalInfo.isCapture && (
+                <div
+                  data-legal-hint="true"
+                  className="absolute inset-1 rounded-full border-[5px] z-20 pointer-events-none"
+                  style={{ borderColor: 'rgba(20, 85, 30, 0.45)' }}
+                />
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Captured Pieces Independent Fade-Out Layer */}
+      {fadingCaptured.length > 0 && (
+        <div className="absolute inset-0 pointer-events-none z-10">
+          {fadingCaptured.map((p) => {
+            const { col, row } = squareToCoords(p.square, flipped);
+            return (
+              <div
+                key={p.fadeKey}
+                data-captured-fade="true"
+                className="absolute top-0 left-0 w-[12.5%] h-[12.5%] flex items-center justify-center"
+                style={{ transform: `translate3d(${col * 100}%, ${row * 100}%, 0)` }}
+              >
+                <div className="w-[96%] h-[96%] animate-piece-capture-out">
+                  <ChessPieceSvg color={p.color} type={p.type} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Smooth FLIP Sliding Piece Layer (stable DOM nodes keyed solely by persistent piece ID) */}
+      <div className="absolute inset-0 pointer-events-none z-10">
+        {trackedPieces.map((p) => {
+          const { col, row } = squareToCoords(p.square, flipped);
+          const isBeingDraggedFrom = dragState?.from === p.square;
+          return (
+            <div
+              key={p.id}
+              data-piece-id={p.id}
+              ref={(node) => {
+                if (node) {
+                  pieceNodesRef.current.set(p.id, node);
+                } else {
+                  pieceNodesRef.current.delete(p.id);
+                }
+              }}
+              className="absolute top-0 left-0 w-[12.5%] h-[12.5%] flex items-center justify-center"
+              style={{
+                transform: `translate3d(${col * 100}%, ${row * 100}%, 0)`,
+                opacity: isBeingDraggedFrom ? 0 : 1,
+                willChange: 'transform',
+              }}
+            >
+              <div className={`w-[96%] h-[96%] ${p.isNew ? 'animate-piece-in' : ''}`}>
+                <ChessPieceSvg color={p.color} type={p.type} />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Stockfish Multi-PV Engine Arrows Layer (strictly isolated from user arrows) */}
+      <svg
+        viewBox="0 0 800 800"
+        className="absolute inset-0 w-full h-full pointer-events-none z-25"
+        aria-hidden="true"
+      >
+        {visibleEngineArrows.length > 0 && (
+          <g key={fen} className="animate-arrow-in" data-testid="engine-arrows-group">
+            {visibleEngineArrows.map((arrow) => {
+              const style = getEngineArrowStyle(arrow.pvIndex);
+              const d = buildArrowPath(arrow.from, arrow.to, flipped, style, arrow.pvIndex);
+              return (
+                <path
+                  key={`pv-${arrow.pvIndex}-${arrow.from}-${arrow.to}`}
+                  data-testid="engine-arrow"
+                  data-pv={arrow.pvIndex}
+                  d={d}
+                  fill={style.fill}
+                  fillOpacity={style.fillOpacity}
+                  stroke={style.stroke}
+                  strokeWidth={style.strokeWidth}
+                  strokeLinejoin="round"
+                  style={{ paintOrder: 'stroke fill' }}
+                />
+              );
+            })}
+          </g>
+        )}
+      </svg>
+
+      {/* User Custom Right-Click Arrows Layer (strictly isolated from engineArrows) */}
+      <svg
+        viewBox="0 0 800 800"
+        className="absolute inset-0 w-full h-full pointer-events-none z-28"
+        aria-hidden="true"
+      >
+        {(userArrows.length > 0 || (rightDrag && rightDrag.to && rightDrag.to !== rightDrag.from)) && (
+          <g data-testid="user-arrows-group">
+            {userArrows.map((arrow) => {
+              const style = USER_ARROW_STYLES[arrow.color];
+              const d = buildArrowPath(arrow.from, arrow.to, flipped, style, 1);
+              return (
+                <path
+                  key={`user-${arrow.from}-${arrow.to}-${arrow.color}`}
+                  data-testid="user-arrow"
+                  data-from={arrow.from}
+                  data-to={arrow.to}
+                  data-color={arrow.color}
+                  d={d}
+                  fill={style.fill}
+                  fillOpacity={style.fillOpacity}
+                  stroke={style.stroke}
+                  strokeWidth={style.strokeWidth}
+                  strokeLinejoin="round"
+                  style={{ paintOrder: 'stroke fill' }}
+                />
+              );
+            })}
+
+            {rightDrag && rightDrag.to && rightDrag.to !== rightDrag.from && (() => {
+              const style = USER_ARROW_STYLES[rightDrag.color];
+              const d = buildArrowPath(rightDrag.from, rightDrag.to, flipped, style, 1);
+              return (
+                <path
+                  data-testid="user-arrow-preview"
+                  d={d}
+                  fill={style.fill}
+                  fillOpacity={style.fillOpacity * 0.72}
+                  stroke={style.stroke}
+                  strokeWidth={style.strokeWidth}
+                  strokeLinejoin="round"
+                  style={{ paintOrder: 'stroke fill' }}
+                />
+              );
+            })()}
+          </g>
+        )}
+      </svg>
+
+      {/* Overflow-visible Badge Overlay Layer (prevents clipping on rank 8 / file h edges, unifies exact overhang & native scale(1) crispness) */}
+      <div
+        data-testid="board-badge-overlay"
+        className="absolute inset-0 pointer-events-none z-35 overflow-visible"
+      >
+        {squares.map(({ square, col, row }) => {
+          let endgameRole: 'winner' | 'loser' | 'draw' | null = null;
+          if (endgameOutcome) {
+            if (endgameOutcome.winner === null) {
+              if (square === kingSquares.w || square === kingSquares.b) endgameRole = 'draw';
+            } else {
+              if (square === kingSquares[endgameOutcome.winner]) endgameRole = 'winner';
+              else if (endgameOutcome.loser && square === kingSquares[endgameOutcome.loser]) {
+                endgameRole = 'loser';
+              }
+            }
+          }
+
+          const showClassBadge = Boolean(
+            classification && classMeta && lastMove && lastMove.to === square && !endgameRole
+          );
+
+          if (!showClassBadge && !endgameRole) return null;
+
+          return (
+            <div
+              key={`overlay-${square}`}
+              className="absolute w-[12.5%] h-[12.5%] overflow-visible"
+              style={{ left: `${col * 12.5}%`, top: `${row * 12.5}%` }}
+            >
+              {showClassBadge && classification && (
+                <div
+                  key={`${classificationKey ?? lastMove?.to}-${classification}`}
+                  data-testid="move-classification-badge"
+                  title={`${classMeta?.zhLabel} (${classMeta?.label})`}
+                  className="absolute -top-[6%] -right-[6%] w-[39%] h-[39%] min-w-[23px] max-w-[34px] pointer-events-none"
+                >
+                  <ClassificationBadge classification={classification} size="board" animated />
+                </div>
+              )}
+
+              {endgameRole && endgameOutcome && (
+                <div
+                  key={`${boardKey}-${square}-${endgameRole}-${endgameOutcome.reason}`}
+                  data-testid="endgame-badge-wrapper"
+                  className="absolute -top-[6%] -right-[6%] w-[39%] h-[39%] min-w-[23px] max-w-[34px] pointer-events-none animate-endgame-unified"
+                >
+                  <EndgameKingBadge role={endgameRole} reason={endgameOutcome.reason} />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Dragging piece floating ghost */}
+      {dragState && interactive && (
+        <div
+          className="fixed z-50 pointer-events-none"
+          style={{
+            left: dragState.clientX,
+            top: dragState.clientY,
+            width: boardRef.current ? boardRef.current.clientWidth / 8 : 56,
+            height: boardRef.current ? boardRef.current.clientWidth / 8 : 56,
+            transform: 'translate(-50%, -50%) scale(1.08)',
+          }}
+        >
+          <ChessPieceSvg color={dragState.color} type={dragState.type} />
+        </div>
+      )}
+
+      {/* Pawn Promotion Picker Modal */}
+      {pendingPromotion && interactive && (
+        <div className="absolute inset-0 z-40 bg-black/50 flex items-center justify-center">
+          <div className="animate-modal-in bg-[var(--bg-panel)] border border-[var(--border-subtle)] rounded-md p-2 flex items-center gap-1.5 shadow-xl">
+            {(['q', 'r', 'b', 'n'] as PieceType[]).map((pt) => (
+              <button
+                key={pt}
+                type="button"
+                aria-label={`升变为 ${pt.toUpperCase()}`}
+                onClick={() => {
+                  const ok = onMove(pendingPromotion.from, pendingPromotion.to, pt);
+                  setPendingPromotion(null);
+                  if (ok) setSelectedSquare(null);
+                }}
+                className="w-12 h-12 rounded hover:bg-[var(--bg-hover)] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChessPieceSvg color={pendingPromotion.color} type={pt} className="w-11 h-11" />
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const ChessBoard = React.memo(ChessBoardInner);
+

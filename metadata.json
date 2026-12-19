@@ -1,0 +1,6 @@
+{
+  "name": "ChessLens — 国际象棋复盘与引擎分析",
+  "description": "在线国际象棋复盘与 Stockfish 引擎分析工具，支持 Chess.com / Lichess / PGN 导入、实时 Multi-PV 评估与自动复盘报告。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
