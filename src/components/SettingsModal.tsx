@@ -1,28 +1,37 @@
 import React from 'react';
-import { Check, X } from 'lucide-react';
+import { Check, Moon, Sun, Volume2, VolumeX, X } from 'lucide-react';
 import type { AccentColorId, BoardThemeId, UserSettings } from '../types/chess';
 import { ACCENT_COLORS, BOARD_THEMES } from '../utils/settings';
 
 interface SettingsModalProps {
   open: boolean;
   settings: UserSettings;
+  soundEnabled: boolean;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
+  onToggleTheme: () => void;
+  onToggleSound: () => void;
   onClose: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   settings,
+  soundEnabled,
   onUpdateSettings,
+  onToggleTheme,
+  onToggleSound,
   onClose,
 }) => {
   if (!open) return null;
+
+  const isDark = settings.theme === 'dark';
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="外观与棋盘设置"
+      data-testid="settings-modal"
       className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -43,7 +52,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="p-4 space-y-5 max-h-[80vh] overflow-y-auto">
-          {/* 1. Board Theme */}
+          {/* 1. Appearance Mode & Sound */}
+          <section className="space-y-3 pb-4 border-b border-[var(--border-subtle)]">
+            <h3 className="text-xs font-semibold text-[var(--text-secondary)]">外观与声音</h3>
+
+            {/* Theme Toggle with Dual-SVG Stacked Morph */}
+            <div className="flex items-center justify-between gap-4">
+              <div className="text-xs font-semibold text-[var(--text-primary)]">外观模式</div>
+              <button
+                type="button"
+                data-testid="settings-toggle-theme-btn"
+                aria-label={isDark ? '切换浅色模式' : '切换深色模式'}
+                onClick={onToggleTheme}
+                className="settings-theme-btn shrink-0"
+              >
+                <span className="theme-icon-wrap" aria-hidden="true">
+                  <Sun className="theme-icon theme-icon-sun" data-testid="theme-icon-sun" />
+                  <Moon className="theme-icon theme-icon-moon" data-testid="theme-icon-moon" />
+                </span>
+                <span>{isDark ? '深色模式' : '浅色模式'}</span>
+              </button>
+            </div>
+
+            {/* Sound Toggle */}
+            <div className="flex items-center justify-between gap-4 pt-1">
+              <div className="flex items-center gap-2 min-w-0">
+                {soundEnabled ? (
+                  <Volume2 className="w-4 h-4 text-[var(--accent-green)] shrink-0" aria-hidden="true" />
+                ) : (
+                  <VolumeX className="w-4 h-4 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                )}
+                <div className="space-y-0.5 min-w-0">
+                  <div className="text-xs font-semibold text-[var(--text-primary)]">走子音效</div>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    落子、吃子与将杀音效
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                data-testid="settings-toggle-sound"
+                aria-label="开关走子音效"
+                aria-checked={soundEnabled}
+                onClick={onToggleSound}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                  soundEnabled ? 'bg-[var(--accent-green)]' : 'bg-[var(--border-subtle)]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                    soundEnabled ? 'translate-x-4.5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+          </section>
+
+          {/* 2. Board Theme */}
           <section className="space-y-2">
             <h3 className="text-xs font-semibold text-[var(--text-secondary)]">棋盘样式</h3>
             <div className="grid grid-cols-2 gap-2">
@@ -56,7 +122,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="button"
                     aria-pressed={active}
                     onClick={() => onUpdateSettings({ boardTheme: id })}
-                    className={`flex items-center gap-2.5 p-2 rounded border text-left transition-all cursor-pointer ${
+                    className={`flex items-center gap-2.5 p-2 rounded border text-left transition-colors duration-150 cursor-pointer ${
                       active
                         ? 'border-[var(--accent-green)] bg-[var(--bg-elevated)] ring-1 ring-[var(--accent-green)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-app)] hover:bg-[var(--bg-hover)]'
@@ -79,7 +145,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          {/* 2. Accent Color */}
+          {/* 3. Accent Color */}
           <section className="space-y-2">
             <h3 className="text-xs font-semibold text-[var(--text-secondary)]">主题强调色</h3>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -92,7 +158,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="button"
                     aria-pressed={active}
                     onClick={() => onUpdateSettings({ accentColor: id })}
-                    className={`flex items-center gap-2 p-2 rounded border text-left transition-all cursor-pointer ${
+                    className={`flex items-center gap-2 p-2 rounded border text-left transition-colors duration-150 cursor-pointer ${
                       active
                         ? 'border-[var(--accent-green)] bg-[var(--bg-elevated)] ring-1 ring-[var(--accent-green)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-app)] hover:bg-[var(--bg-hover)]'
@@ -108,34 +174,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 );
               })}
-            </div>
-          </section>
-
-          {/* 3. Engine Arrows Master Toggle */}
-          <section className="pt-2 border-t border-[var(--border-subtle)]">
-            <div className="flex items-center justify-between gap-4">
-              <div className="space-y-0.5 min-w-0">
-                <h3 className="text-xs font-semibold text-[var(--text-primary)]">显示引擎推荐箭头</h3>
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  关闭后将隐藏所有 Stockfish 推荐箭头（不影响右键手绘箭头与高亮格）
-                </p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                data-testid="settings-toggle-engine-arrows"
-                aria-checked={settings.showEngineArrows}
-                onClick={() => onUpdateSettings({ showEngineArrows: !settings.showEngineArrows })}
-                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                  settings.showEngineArrows ? 'bg-[var(--accent-green)]' : 'bg-[var(--border-subtle)]'
-                }`}
-              >
-                <span
-                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                    settings.showEngineArrows ? 'translate-x-4.5' : 'translate-x-1'
-                  }`}
-                />
-              </button>
             </div>
           </section>
         </div>

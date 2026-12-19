@@ -155,7 +155,7 @@ const ReviewSummaryInner: React.FC<ReviewSummaryProps> = ({
           </div>
           <div className="w-full h-1.5 rounded-full bg-[var(--bg-panel)] overflow-hidden">
             <div
-              className="h-full bg-[var(--accent-green)] transition-all duration-200"
+              className="h-full bg-[var(--accent-green)] transition-[width] duration-200"
               style={{ width: `${pct}%` }}
             />
           </div>

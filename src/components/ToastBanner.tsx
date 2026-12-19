@@ -21,7 +21,7 @@ export const ToastBanner: React.FC<ToastBannerProps> = ({ toast, onDismiss }) =>
     <div
       role="alert"
       data-testid="toast-banner"
-      className={`animate-modal-in fixed top-14 right-4 z-[60] max-w-sm flex items-center gap-2.5 px-3.5 py-2.5 rounded shadow-lg border text-xs font-medium transition-all ${
+      className={`animate-modal-in fixed top-14 right-4 z-[60] max-w-sm flex items-center gap-2.5 px-3.5 py-2.5 rounded shadow-lg border text-xs font-medium transition-colors duration-150 ${
         isError
           ? 'bg-[#fdf2f2] dark:bg-[#361c1c] border-[#ca3431] text-[#8a1c19] dark:text-[#ffd6d6]'
           : 'bg-[var(--bg-panel)] border-[var(--accent-green)] text-[var(--text-primary)]'

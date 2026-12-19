@@ -8,13 +8,10 @@ import {
   Compass,
   FolderOpen,
   Loader2,
-  Moon,
   MoveUpRight,
   Pause,
   Play,
   RefreshCw,
-  Settings,
-  Sun,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -59,6 +56,8 @@ import { ImportModal } from './components/ImportModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ToastBanner, type ToastMessage } from './components/ToastBanner';
 import { ControlTip } from './components/ControlTip';
+import { SidebarNav, type AppPage } from './components/SidebarNav';
+import { PlaceholderPage, type PlayMode } from './components/PlaceholderPage';
 
 type RightTab = 'review' | 'analysis' | 'info';
 
@@ -73,10 +72,21 @@ export default function App() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [alwaysShowEngineArrows, setAlwaysShowEngineArrows] = useState(false);
   const [isAutoPlaying, setIsAutoPlaying] = useState(false);
+  const [activePage, setActivePage] = useState<AppPage>('home');
+  const [playMode, setPlayMode] = useState<PlayMode>('ai');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('flint_sidebar_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<RightTab>('review');
   const [importOpen, setImportOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const reviewedGameIdsRef = useRef<Set<string>>(new Set());
 
   // Stockfish Live Analysis state
   const [engineEnabled, setEngineEnabled] = useState(true);
@@ -123,93 +133,78 @@ export default function App() {
     }, 4500);
   }, []);
 
-  // Sync theme class & dynamic accent color tokens on <html> (no wildcard transitions)
+  // Sync theme attribute (`data-theme`), `.dark` class, and dynamic accent tokens on <html>
   useEffect(() => {
     const root = document.documentElement;
-    if (settings.theme === 'dark') root.classList.add('dark');
-    else root.classList.remove('dark');
+    root.dataset.theme = settings.theme;
+    root.classList.toggle('dark', settings.theme === 'dark');
 
     const accent = ACCENT_COLORS[settings.accentColor] || ACCENT_COLORS.olive;
     root.style.setProperty('--accent-primary', accent.primary);
     root.style.setProperty('--accent-primary-hover', accent.hover);
   }, [settings.theme, settings.accentColor]);
 
-  // Bidirectional 480ms circular reveal theme switch:
-  // to-dark expands ::view-transition-new(root) from button center -> full screen
-  // to-light shrinks ::view-transition-old(root) from full screen -> button center
-  const handleToggleTheme = useCallback(
-    (e: React.MouseEvent<HTMLButtonElement>) => {
-      const root = document.documentElement;
-      const isCurrentlyDark = root.classList.contains('dark');
-      const nextTheme: UserSettings['theme'] = isCurrentlyDark ? 'light' : 'dark';
-      const dir = nextTheme === 'dark' ? 'to-dark' : 'to-light';
-      const reducedMotion =
-        typeof window !== 'undefined' &&
-        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      const docWithVt = document as Document & {
-        startViewTransition?: (cb: () => void) => {
-          ready: Promise<void>;
-          finished: Promise<void>;
-        };
-      };
+  const themeSwitchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-      if (reducedMotion || typeof docWithVt.startViewTransition !== 'function') {
-        root.classList.toggle('dark', nextTheme === 'dark');
-        updateSettings({ theme: nextTheme });
-        return;
+  useEffect(() => {
+    return () => {
+      if (themeSwitchTimerRef.current !== null) {
+        clearTimeout(themeSwitchTimerRef.current);
       }
+      delete document.documentElement.dataset.themeSwitching;
+    };
+  }, []);
 
-      const rect = e.currentTarget.getBoundingClientRect();
-      const x = rect.left + rect.width / 2;
-      const y = rect.top + rect.height / 2;
-      const endRadius = Math.hypot(
-        Math.max(x, window.innerWidth - x),
-        Math.max(y, window.innerHeight - y)
-      );
+  // Synchronized lightweight theme switch: locks themed surfaces onto one 220ms cycle with zero flicker
+  const handleToggleTheme = useCallback(() => {
+    const root = document.documentElement;
+    root.dataset.themeSwitching = 'true';
+    if (themeSwitchTimerRef.current !== null) {
+      clearTimeout(themeSwitchTimerRef.current);
+    }
+    themeSwitchTimerRef.current = setTimeout(() => {
+      delete root.dataset.themeSwitching;
+      themeSwitchTimerRef.current = null;
+    }, 260);
+    setSettings((prev) => {
+      const nextTheme: UserSettings['theme'] = prev.theme === 'dark' ? 'light' : 'dark';
+      const next = { ...prev, theme: nextTheme };
+      root.dataset.theme = nextTheme;
+      root.classList.toggle('dark', nextTheme === 'dark');
+      saveUserSettings(next);
+      return next;
+    });
+  }, []);
 
-      root.dataset.themeDir = dir;
-      root.dataset.themeSwitching = 'true';
+  const handleSelectPage = useCallback((page: AppPage) => {
+    setActivePage(page);
+    if (page !== 'review') {
+      setIsAutoPlaying(false);
+      setImportOpen(false);
+      reviewSessionRef.current++;
+      setIsReviewing(false);
+      sharedStockfish.stopCurrentSearch().catch(() => {});
+    }
+  }, []);
 
-      const transition = docWithVt.startViewTransition(() => {
-        root.classList.toggle('dark', nextTheme === 'dark');
-      });
+  const handleToggleSidebarCollapse = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('flint_sidebar_collapsed', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
-      const cleanup = () => {
-        delete root.dataset.themeDir;
-        delete root.dataset.themeSwitching;
-        updateSettings({ theme: nextTheme });
-      };
-
-      transition.ready
-        .then(() => {
-          const isToDark = dir === 'to-dark';
-          root.animate(
-            {
-              clipPath: isToDark
-                ? [
-                    `circle(0px at ${x}px ${y}px)`,
-                    `circle(${endRadius}px at ${x}px ${y}px)`,
-                  ]
-                : [
-                    `circle(${endRadius}px at ${x}px ${y}px)`,
-                    `circle(0px at ${x}px ${y}px)`,
-                  ],
-            },
-            {
-              duration: 480,
-              easing: 'cubic-bezier(0.4, 0, 0.2, 1)',
-              fill: 'forwards',
-              pseudoElement: isToDark
-                ? '::view-transition-new(root)'
-                : '::view-transition-old(root)',
-            }
-          );
-        })
-        .catch(() => {});
-
-      transition.finished.then(cleanup, cleanup);
+  const handleOpenPlayMode = useCallback(
+    (mode: PlayMode) => {
+      setPlayMode(mode);
+      handleSelectPage('play');
     },
-    [updateSettings]
+    [handleSelectPage]
   );
 
   // Sync sound setting
@@ -327,12 +322,12 @@ export default function App() {
     return resolveEndgameOutcome(game.metadata, currentFen);
   }, [variationMoves.length, game.moves.length, game.metadata, currentPly, currentFen]);
 
-  // Run Live Engine Analysis when not actively running background review
+  // Run Live Engine Analysis when on Review page and not actively running background review
   useEffect(() => {
-    if (!engineEnabled || isReviewing) return;
+    if (activePage !== 'review' || !engineEnabled || isReviewing) return;
 
     let cancelled = false;
-    let committedAtDepth8 = false;
+    let committedArrows = false;
 
     const toArrows = (analysis: PositionAnalysis): EngineArrow[] => {
       const seen = new Set<string>();
@@ -350,51 +345,47 @@ export default function App() {
       return out;
     };
 
-    // Delay live engine search past the 200ms FLIP piece slide so animation frames stay completely unblocked
-    const timer = setTimeout(() => {
-      sharedStockfish
-        .analyzePosition(currentFen, {
-          depth: engineDepth,
-          multiPv,
-          onUpdate: (analysis) => {
-            if (cancelled) return;
-            startTransition(() => {
-              setLiveAnalysis(analysis);
-              // Stabilize multi-PV arrows: only reveal once depth >= 8 is reached so they never flicker
-              if (analysis.depth >= 8 && analysis.lines.length > 0 && !committedAtDepth8) {
-                committedAtDepth8 = true;
-                setStabilizedArrowsState({ fen: currentFen, arrows: toArrows(analysis) });
-              }
-              if (variationMoves.length === 0 && analysis.lines[0]) {
-                setEvalByPly((prev) => ({
-                  ...prev,
-                  [currentPly]: analysis.lines[0],
-                }));
-              }
-            });
-          },
-        })
-        .then((finalAnalysis) => {
-          if (cancelled || finalAnalysis.lines.length === 0) return;
+    // Start live analysis immediately with zero artificial delay and commit all arrows atomically in one frame
+    sharedStockfish
+      .analyzePosition(currentFen, {
+        depth: engineDepth,
+        multiPv,
+        onUpdate: (analysis) => {
+          if (cancelled) return;
+          if (!committedArrows && analysis.depth >= 6 && analysis.lines.length >= multiPv) {
+            committedArrows = true;
+            setStabilizedArrowsState({ fen: currentFen, arrows: toArrows(analysis) });
+          }
           startTransition(() => {
-            setLiveAnalysis(finalAnalysis);
-            setStabilizedArrowsState({ fen: currentFen, arrows: toArrows(finalAnalysis) });
-            if (variationMoves.length === 0 && finalAnalysis.lines[0]) {
+            setLiveAnalysis(analysis);
+            if (variationMoves.length === 0 && analysis.lines[0]) {
               setEvalByPly((prev) => ({
                 ...prev,
-                [currentPly]: finalAnalysis.lines[0],
+                [currentPly]: analysis.lines[0],
               }));
             }
           });
-        })
-        .catch(() => {});
-    }, 240);
+        },
+      })
+      .then((finalAnalysis) => {
+        if (cancelled || finalAnalysis.lines.length === 0) return;
+        setStabilizedArrowsState({ fen: currentFen, arrows: toArrows(finalAnalysis) });
+        startTransition(() => {
+          setLiveAnalysis(finalAnalysis);
+          if (variationMoves.length === 0 && finalAnalysis.lines[0]) {
+            setEvalByPly((prev) => ({
+              ...prev,
+              [currentPly]: finalAnalysis.lines[0],
+            }));
+          }
+        });
+      })
+      .catch(() => {});
 
     return () => {
       cancelled = true;
-      clearTimeout(timer);
     };
-  }, [currentFen, engineEnabled, engineDepth, multiPv, isReviewing, currentPly, variationMoves.length]);
+  }, [activePage, currentFen, engineEnabled, engineDepth, multiPv, isReviewing, currentPly, variationMoves.length]);
 
   const playMoveSoundForPly = useCallback(
     (ply: number) => {
@@ -447,8 +438,9 @@ export default function App() {
     return () => clearInterval(id);
   }, [isAutoPlaying, currentPly, game.moves.length, playMoveSoundForPly]);
 
-  // Keyboard navigation
+  // Keyboard navigation (active only on Review page)
   useEffect(() => {
+    if (activePage !== 'review') return;
     const handleKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || importOpen || settingsOpen) {
@@ -485,7 +477,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [currentPly, game.moves.length, goToPly, importOpen, settingsOpen, variationMoves.length]);
+  }, [activePage, currentPly, game.moves.length, goToPly, importOpen, settingsOpen, variationMoves.length]);
 
   // Interactive board moves (locked in Review mode)
   const handleBoardMove = useCallback(
@@ -707,16 +699,19 @@ export default function App() {
     }
   }, [showToast]);
 
-  // Auto-trigger background review whenever game.id changes (including first mount!)
+  // Auto-trigger background review when entering Review page or loading a new game inside Review
   useEffect(() => {
+    if (activePage !== 'review') return;
+    if (reviewedGameIdsRef.current.has(game.id)) return;
     const timer = setTimeout(() => {
+      reviewedGameIdsRef.current.add(game.id);
       runGameReview(game);
     }, 150);
     return () => {
       clearTimeout(timer);
       reviewSessionRef.current++;
     };
-  }, [game, runGameReview]);
+  }, [activePage, game, runGameReview]);
 
   const handleCancelReview = useCallback(() => {
     reviewSessionRef.current++;
@@ -885,80 +880,70 @@ export default function App() {
       : 0;
 
   return (
-    <div className="min-h-screen lg:h-screen flex flex-col bg-[var(--bg-app)] text-[var(--text-primary)] lg:overflow-hidden">
-      {/* Slim Top Header */}
-      <header className="h-11 px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="text-sm font-bold tracking-tight text-[var(--text-primary)] whitespace-nowrap shrink-0">
-            Flint Chess
-          </span>
-          <span className="text-[var(--border-subtle)] hidden sm:inline" aria-hidden="true">
-            |
-          </span>
-          <span className="text-xs text-[var(--text-secondary)] truncate hidden sm:inline">
-            {game.metadata.white} vs {game.metadata.black}
-            {game.metadata.event && game.metadata.event !== 'Chess Game'
-              ? ` · ${game.metadata.event}`
-              : ''}
-          </span>
-          {isReviewing && (
-            <span
-              data-testid="header-review-progress"
-              className="hidden md:inline-flex items-center gap-1.5 text-[11px] font-mono-tabular text-[var(--text-muted)] shrink-0"
-            >
-              <Loader2 className="w-3 h-3 animate-spin text-[var(--accent-green)]" />
-              正在复盘 {reviewProgress.done}/{reviewProgress.total} ({reviewPct}%)
-            </span>
-          )}
-        </div>
+    <div className="app-shell">
+      <SidebarNav
+        activePage={activePage}
+        collapsed={sidebarCollapsed}
+        mobileOpen={mobileNavOpen}
+        onSelectPage={handleSelectPage}
+        onToggleCollapse={handleToggleSidebarCollapse}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenMobile={() => setMobileNavOpen(true)}
+        onCloseMobile={() => setMobileNavOpen(false)}
+      />
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            data-testid="open-import-btn"
-            onClick={() => setImportOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[var(--accent-green)] hover:bg-[var(--accent-green-hover)] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <FolderOpen className="w-3.5 h-3.5" />
-            导入对局
-          </button>
+      <div className="app-content-col">
+        {activePage !== 'review' ? (
+          <PlaceholderPage
+            page={activePage}
+            playMode={playMode}
+            onChangePlayMode={setPlayMode}
+            onOpenPlayMode={handleOpenPlayMode}
+            onGoToReview={() => handleSelectPage('review')}
+            onGoToLearn={() => handleSelectPage('learn')}
+          />
+        ) : (
+          <div className="app-review-shell" data-testid="page-review">
+            {/* Slim Review Workspace Header (Import entry belongs strictly to Review page) */}
+            <header className="review-topbar">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="text-sm font-bold tracking-tight text-[var(--text-primary)] whitespace-nowrap shrink-0">
+                  复盘
+                </span>
+                <span className="text-[var(--border-subtle)] hidden sm:inline" aria-hidden="true">
+                  |
+                </span>
+                <span className="text-xs text-[var(--text-secondary)] truncate hidden sm:inline">
+                  {game.metadata.white} vs {game.metadata.black}
+                  {game.metadata.event && game.metadata.event !== 'Chess Game'
+                    ? ` · ${game.metadata.event}`
+                    : ''}
+                </span>
+                {isReviewing && (
+                  <span
+                    data-testid="header-review-progress"
+                    className="hidden md:inline-flex items-center gap-1.5 text-[11px] font-mono-tabular text-[var(--text-muted)] shrink-0"
+                  >
+                    <Loader2 className="w-3 h-3 animate-spin text-[var(--accent-green)]" />
+                    正在复盘 {reviewProgress.done}/{reviewProgress.total} ({reviewPct}%)
+                  </span>
+                )}
+              </div>
 
-          <ControlTip label="外观与棋盘设置" side="bottom" align="right">
-            <button
-              type="button"
-              data-testid="open-settings-btn"
-              aria-label="打开设置"
-              onClick={() => setSettingsOpen(true)}
-              className="p-1.5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-          </ControlTip>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="open-import-btn"
+                  onClick={() => setImportOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[var(--accent-green)] hover:bg-[var(--accent-green-hover)] text-white text-xs font-semibold transition-colors duration-150 ease-out cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  导入对局
+                </button>
+              </div>
+            </header>
 
-          <ControlTip label={settings.theme === 'dark' ? '切换浅色模式' : '切换深色模式'} side="bottom" align="right">
-            <button
-              type="button"
-              data-testid="toggle-theme-btn"
-              aria-label={settings.theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
-              onClick={handleToggleTheme}
-              className="relative inline-flex items-center justify-center w-[30px] h-[30px] rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors duration-150 ease-out cursor-pointer overflow-hidden"
-            >
-              <Sun
-                aria-hidden="true"
-                data-testid="theme-icon-sun"
-                className="w-4 h-4 absolute transition-[opacity,transform] duration-300 ease-out [transform:scale(1)_rotate(0deg)] opacity-100 dark:[transform:scale(0.75)_rotate(90deg)] dark:opacity-0"
-              />
-              <Moon
-                aria-hidden="true"
-                data-testid="theme-icon-moon"
-                className="w-4 h-4 absolute transition-[opacity,transform] duration-300 ease-out [transform:scale(0.75)_rotate(-90deg)] opacity-0 dark:[transform:scale(1)_rotate(0deg)] dark:opacity-100"
-              />
-            </button>
-          </ControlTip>
-        </div>
-      </header>
-
-      {/* Main Responsive Workspace */}
+            {/* Main Responsive Workspace */}
       <main className="flex-1 min-h-0 flex flex-col lg:flex-row items-stretch justify-center gap-4 p-3 lg:px-5 lg:py-3 max-w-[1440px] w-full mx-auto">
         {/* Left Main Area: Eval Bar + Player Bars + Chessboard */}
         <section aria-label="棋盘区域" className="flex-1 min-h-0 min-w-0 flex items-center justify-center">
@@ -1119,7 +1104,7 @@ export default function App() {
           />
 
           {/* Bottom Transport Controls */}
-          <div className="flex items-center justify-between gap-1 pt-1 border-t border-[var(--border-subtle)] shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-1 pt-1 border-t border-[var(--border-subtle)] shrink-0">
             <div className="flex items-center gap-1">
               <ControlTip label="回到开局" shortcut="Home">
                 <button
@@ -1279,11 +1264,17 @@ export default function App() {
         onLoadPgn={handleLoadPgn}
         onError={(msg) => showToast(msg, 'error')}
       />
+          </div>
+        )}
+      </div>
 
       <SettingsModal
         open={settingsOpen}
         settings={settings}
+        soundEnabled={soundEnabled}
         onUpdateSettings={updateSettings}
+        onToggleTheme={handleToggleTheme}
+        onToggleSound={() => setSoundEnabled((s) => !s)}
         onClose={() => setSettingsOpen(false)}
       />
 

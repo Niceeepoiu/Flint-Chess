@@ -56,10 +56,24 @@ const EvalGraphInner: React.FC<EvalGraphProps> = ({
 
   const { areaPath, linePath } = useMemo(() => {
     if (points.length === 0) return { areaPath: '', linePath: '' };
-    const lineSegs = points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+    const lineSegs = points
+      .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+      .join(' ');
     const area = `${lineSegs} L ${width} ${height} L 0 ${height} Z`;
     return { areaPath: area, linePath: lineSegs };
   }, [points]);
+
+  const criticalPoints = useMemo(
+    () =>
+      points.filter(
+        (p) =>
+          p.classification &&
+          ['blunder', 'miss', 'mistake', 'brilliant', 'great', 'interesting'].includes(
+            p.classification
+          )
+      ),
+    [points]
+  );
 
   const activePoint = points[Math.min(currentPly, points.length - 1)];
   const hoveredPoint = hoverPly !== null ? points[hoverPly] : null;
@@ -74,7 +88,10 @@ const EvalGraphInner: React.FC<EvalGraphProps> = ({
   const hasAnyEval = Object.keys(evalByPly).length > 1;
 
   return (
-    <div className="relative w-full select-none bg-[var(--bg-elevated)] rounded border border-[var(--border-subtle)] overflow-hidden">
+    <div
+      data-testid="eval-graph-container"
+      className="relative w-full select-none bg-[var(--bg-elevated)] rounded border border-[var(--border-subtle)] overflow-hidden"
+    >
       {/* Header overlay */}
       <div className="flex items-center justify-between px-2.5 py-1 border-b border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)]">
         <span>局势评估走势</span>
@@ -89,80 +106,69 @@ const EvalGraphInner: React.FC<EvalGraphProps> = ({
         </span>
       </div>
 
-      <svg
-        data-testid="eval-graph"
-        viewBox={`0 0 ${width} ${height}`}
-        preserveAspectRatio="none"
-        className="w-full h-[72px] block cursor-pointer"
-        onMouseMove={(e) => {
-          const ply = handlePointer(e);
-          if (ply !== undefined) setHoverPly(ply);
-        }}
-        onMouseLeave={() => setHoverPly(null)}
-        onClick={(e) => {
-          const ply = handlePointer(e);
-          if (ply !== undefined) onSelectPly(ply);
-        }}
-      >
-        {/* Black side backdrop */}
-        <rect x="0" y="0" width={width} height={height} fill="var(--graph-black-fill)" />
+      {/* Relative chart stage: SVG fills area, HTML overlay keeps circular dots 1:1 */}
+      <div className="relative w-full h-[72px]">
+        <svg
+          data-testid="eval-graph"
+          viewBox={`0 0 ${width} ${height}`}
+          preserveAspectRatio="none"
+          className="w-full h-full block cursor-pointer"
+          onMouseMove={(e) => {
+            const ply = handlePointer(e);
+            if (ply !== undefined) setHoverPly(ply);
+          }}
+          onMouseLeave={() => setHoverPly(null)}
+          onClick={(e) => {
+            const ply = handlePointer(e);
+            if (ply !== undefined) onSelectPly(ply);
+          }}
+        >
+          {/* Black side backdrop */}
+          <rect x="0" y="0" width={width} height={height} fill="var(--graph-black-fill)" />
 
-        {/* Equal 0.0 center line */}
-        <line
-          x1="0"
-          y1={height / 2}
-          x2={width}
-          y2={height / 2}
-          stroke="#8c8a88"
-          strokeOpacity="0.45"
-          strokeWidth="1"
-          strokeDasharray="3 3"
-        />
-
-        {/* White advantage area fill */}
-        {areaPath && <path d={areaPath} fill="var(--graph-white-fill)" fillOpacity="0.92" />}
-
-        {/* Eval curve line */}
-        {linePath && <path d={linePath} fill="none" stroke="var(--graph-line)" strokeWidth="1.5" />}
-
-        {/* Highlight critical move markers */}
-        {points.map((p) => {
-          if (
-            !p.classification ||
-            !['blunder', 'miss', 'mistake', 'brilliant', 'great', 'interesting'].includes(p.classification)
-          ) {
-            return null;
-          }
-          const meta = CLASSIFICATION_META[p.classification];
-          return (
-            <circle
-              key={`dot-${p.ply}`}
-              cx={p.x}
-              cy={p.y}
-              r="3.2"
-              fill={meta.color}
-              stroke="var(--bg-panel)"
-              strokeWidth="1"
-            />
-          );
-        })}
-
-        {/* Hover line */}
-        {hoveredPoint && (
+          {/* Equal 0.0 center line */}
           <line
-            x1={hoveredPoint.x}
-            y1="0"
-            x2={hoveredPoint.x}
-            y2={height}
-            stroke="var(--text-muted)"
+            x1="0"
+            y1={height / 2}
+            x2={width}
+            y2={height / 2}
+            stroke="#8c8a88"
+            strokeOpacity="0.45"
             strokeWidth="1"
-            strokeOpacity="0.55"
+            strokeDasharray="3 3"
+            vectorEffect="non-scaling-stroke"
           />
-        )}
 
-        {/* Current ply cursor */}
-        {activePoint && (
-          <>
+          {/* White advantage area fill */}
+          {areaPath && <path d={areaPath} fill="var(--graph-white-fill)" fillOpacity="0.92" />}
+
+          {/* Eval curve line */}
+          {linePath && (
+            <path
+              d={linePath}
+              fill="none"
+              stroke="var(--graph-line)"
+              strokeWidth="1.5"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+
+          {/* Hover line */}
+          {hoveredPoint && (
+            <line
+              x1={hoveredPoint.x}
+              y1="0"
+              x2={hoveredPoint.x}
+              y2={height}
+              stroke="var(--text-muted)"
+              strokeWidth="1"
+              strokeOpacity="0.55"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+
+          {/* Current ply vertical cursor line */}
+          {activePoint && (
             <line
               x1={activePoint.x}
               y1="0"
@@ -170,21 +176,50 @@ const EvalGraphInner: React.FC<EvalGraphProps> = ({
               y2={height}
               stroke="var(--accent-primary)"
               strokeWidth="2"
+              vectorEffect="non-scaling-stroke"
             />
-            <circle
-              cx={activePoint.x}
-              cy={activePoint.y}
-              r="3.8"
-              fill="var(--accent-primary)"
-              stroke="#ffffff"
-              strokeWidth="1.2"
+          )}
+        </svg>
+
+        {/* HTML dot overlay: guaranteed exact 1:1 circles regardless of container aspect ratio */}
+        <div className="absolute inset-0 pointer-events-none">
+          {criticalPoints.map((p) => {
+            const meta = CLASSIFICATION_META[p.classification!];
+            return (
+              <span
+                key={`dot-${p.ply}`}
+                data-testid="eval-graph-dot"
+                aria-hidden="true"
+                className="absolute block w-[7px] h-[7px] rounded-full"
+                style={{
+                  left: `${(p.x / width) * 100}%`,
+                  top: `${(p.y / height) * 100}%`,
+                  transform: 'translate(-50%, -50%)',
+                  backgroundColor: meta.color,
+                  border: '1px solid var(--bg-panel)',
+                }}
+              />
+            );
+          })}
+
+          {activePoint && (
+            <span
+              data-testid="eval-graph-active-dot"
+              aria-hidden="true"
+              className="absolute block w-[9px] h-[9px] rounded-full"
+              style={{
+                left: `${(activePoint.x / width) * 100}%`,
+                top: `${(activePoint.y / height) * 100}%`,
+                transform: 'translate(-50%, -50%)',
+                backgroundColor: 'var(--accent-primary)',
+                border: '1.5px solid #ffffff',
+              }}
             />
-          </>
-        )}
-      </svg>
+          )}
+        </div>
+      </div>
     </div>
   );
 };
 
 export const EvalGraph = React.memo(EvalGraphInner);
-
