@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, BookOpen, Cpu, History, Info, Users } from 'lucide-react';
+import { ArrowRight, Cpu, History, Info, Users } from 'lucide-react';
 import type { AppPage } from './SidebarNav';
 import { FlintLogoMark } from './FlintLogoMark';
 
@@ -9,14 +9,12 @@ interface PlaceholderPageProps {
   page: Exclude<AppPage, 'review' | 'play'>;
   onOpenPlayMode: (mode: PlayMode) => void;
   onGoToReview: () => void;
-  onGoToLearn: () => void;
 }
 
 export const PlaceholderPage: React.FC<PlaceholderPageProps> = ({
   page,
   onOpenPlayMode,
   onGoToReview,
-  onGoToLearn,
 }) => {
   if (page === 'home') {
     return (
@@ -69,10 +67,10 @@ export const PlaceholderPage: React.FC<PlaceholderPageProps> = ({
             </div>
           </div>
 
-          {/* Secondary Utility Grid (2 cards) */}
+          {/* Secondary Utility Section */}
           <div className="home-section">
-            <span className="home-section-label">复盘与进阶</span>
-            <div className="home-grid-secondary">
+            <span className="home-section-label">复盘与分析</span>
+            <div className="home-grid-secondary is-single">
               <button
                 type="button"
                 className="home-card home-card-secondary"
@@ -88,22 +86,6 @@ export const PlaceholderPage: React.FC<PlaceholderPageProps> = ({
                 </div>
                 <ArrowRight size={16} className="home-card-arrow" aria-hidden="true" />
               </button>
-
-              <button
-                type="button"
-                className="home-card home-card-secondary"
-                data-testid="home-card-learn"
-                onClick={onGoToLearn}
-              >
-                <div className="home-card-icon" aria-hidden="true">
-                  <BookOpen size={19} />
-                </div>
-                <div className="home-card-body">
-                  <h2 className="home-card-title">学习</h2>
-                  <p className="home-card-desc">开局谱、残局训练与战术题库</p>
-                </div>
-                <ArrowRight size={16} className="home-card-arrow" aria-hidden="true" />
-              </button>
             </div>
           </div>
         </div>
@@ -112,18 +94,13 @@ export const PlaceholderPage: React.FC<PlaceholderPageProps> = ({
   }
 
   const meta: Record<
-    'learn' | 'about',
+    'about',
     {
       title: string;
       subtitle: string;
       icon: React.FC<{ size?: number; 'aria-hidden'?: boolean }>;
     }
   > = {
-    learn: {
-      title: '学习',
-      subtitle: '开局谱、残局训练与战术题库即将推出，敬请期待。',
-      icon: BookOpen,
-    },
     about: {
       title: '关于',
       subtitle: 'Flint Chess 是简洁专注的国际象棋对弈、联机对战与深度复盘平台，支持人机对战、局域网 PK 观战及 Stockfish 引擎剖析。',

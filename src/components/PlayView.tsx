@@ -278,6 +278,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
     lobbyState,
     lobbyRooms,
     lobbyLoading,
+    lobbyRefreshing,
+    creatingRoom,
+    cancelCreating,
     joiningRoom,
     cancelJoining,
     nickname,
@@ -1169,6 +1172,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
             <button
               type="button"
               className="lan-btn"
+              disabled={!isEditRoomModal && creatingRoom}
               onClick={() => setRoomModalMode(null)}
             >
               取消
@@ -1177,6 +1181,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
               type="button"
               data-testid={isEditRoomModal ? 'lan-save-room-settings-btn' : 'lan-confirm-create-btn'}
               className="lan-btn lan-btn-primary"
+              disabled={!isEditRoomModal && creatingRoom}
               onClick={() => {
                 const clamped = clampCustomTime({
                   customMinutes:
@@ -1205,7 +1210,16 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 }
               }}
             >
-              {isEditRoomModal ? '保存' : '创建并进入房间'}
+              {!isEditRoomModal && creatingRoom ? (
+                <>
+                  <Loader2 size={14} className="lan-spinner" aria-hidden="true" />
+                  <span>正在创建房间…</span>
+                </>
+              ) : isEditRoomModal ? (
+                '保存'
+              ) : (
+                '创建并进入房间'
+              )}
             </button>
           </div>
         </div>
@@ -2104,19 +2118,29 @@ export const PlayView: React.FC<PlayViewProps> = ({
               type="button"
               className="lan-btn"
               data-testid="lan-refresh-btn"
+              disabled={lobbyLoading || lobbyRefreshing}
               onClick={refreshLobby}
             >
-              <RefreshCw size={14} aria-hidden="true" />
-              <span>刷新</span>
+              <RefreshCw
+                size={14}
+                aria-hidden="true"
+                className={lobbyLoading || lobbyRefreshing ? 'lan-spinner' : undefined}
+              />
+              <span>{lobbyRefreshing ? '刷新中…' : '刷新'}</span>
             </button>
             <button
               type="button"
               className="lan-btn lan-btn-primary"
               data-testid="lan-create-room-btn"
+              disabled={creatingRoom}
               onClick={requestCreateRoom}
             >
-              <Plus size={14} aria-hidden="true" />
-              <span>创建房间</span>
+              {creatingRoom ? (
+                <Loader2 size={14} className="lan-spinner" aria-hidden="true" />
+              ) : (
+                <Plus size={14} aria-hidden="true" />
+              )}
+              <span>{creatingRoom ? '正在创建房间…' : '创建房间'}</span>
             </button>
           </div>
         </header>
@@ -2205,10 +2229,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
             <span className="lan-room-count">{lobbyRooms.length}</span>
           </div>
 
-          {lobbyLoading && lobbyRooms.length === 0 ? (
+          {(lobbyLoading && lobbyRooms.length === 0) || lobbyRefreshing ? (
             <div className="lan-empty-card lan-empty-loading" data-testid="lan-loading-rooms">
               <Loader2 size={16} className="lan-spinner" aria-hidden="true" />
-              <p>正在加载房间列表…</p>
+              <p>{lobbyRefreshing ? '正在刷新房间列表…' : '正在加载房间列表…'}</p>
             </div>
           ) : lobbyRooms.length === 0 ? (
             <div className="lan-empty-card" data-testid="lan-empty-rooms">
@@ -2295,6 +2319,31 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
       {/* Shared Create / Edit Room Settings Modal */}
       {roomConfigModal}
+
+      {/* Creating Room Loading Overlay */}
+      {creatingRoom && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="正在创建房间"
+          data-testid="lan-creating-overlay"
+          className="lan-modal-backdrop"
+        >
+          <div className="lan-modal-card lan-joining-card animate-modal-in">
+            <Loader2 size={22} className="lan-spinner" aria-hidden="true" />
+            <h2 className="lan-joining-title">正在创建房间…</h2>
+            <p className="lan-joining-subtitle">正在分配房间号并建立联机通道</p>
+            <button
+              type="button"
+              className="lan-btn lan-btn-sm"
+              data-testid="lan-cancel-create-btn"
+              onClick={cancelCreating}
+            >
+              取消创建
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Joining Room Loading Overlay */}
       {joiningRoom && (

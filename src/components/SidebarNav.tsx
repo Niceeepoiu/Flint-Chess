@@ -1,6 +1,5 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import {
-  BookOpen,
   History,
   Home,
   Info,
@@ -14,7 +13,7 @@ import {
 import { FlintLogoMark } from './FlintLogoMark';
 import { ControlTip } from './ControlTip';
 
-export type AppPage = 'home' | 'play' | 'review' | 'learn' | 'about';
+export type AppPage = 'home' | 'play' | 'review' | 'about';
 
 interface SidebarNavProps {
   activePage: AppPage;
@@ -35,7 +34,6 @@ const NAV_ITEMS: Array<{
   { id: 'home', label: '主页', icon: Home },
   { id: 'play', label: '下棋', icon: Swords },
   { id: 'review', label: '复盘', icon: History },
-  { id: 'learn', label: '学习', icon: BookOpen },
   { id: 'about', label: '关于', icon: Info },
 ];
 

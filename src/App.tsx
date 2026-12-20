@@ -41,6 +41,7 @@ import {
   uciListToSan,
 } from './utils/chessLogic';
 import { ACCENT_COLORS, loadUserSettings, saveUserSettings } from './utils/settings';
+import { fetchChessComPlayerAvatar } from './utils/publicChessApi';
 import { sharedStockfish } from './utils/stockfishEngine';
 import { playMoveFeedback, soundPlayer } from './utils/sound';
 import { ChessBoard } from './components/ChessBoard';
@@ -146,28 +147,33 @@ export default function App() {
     root.style.setProperty('--accent-primary-hover', accent.hover);
   }, [settings.theme, settings.accentColor]);
 
-  const themeSwitchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const themeSwitchRafRef = useRef<number | null>(null);
+  const themeSwitchRafInnerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
-      if (themeSwitchTimerRef.current !== null) {
-        clearTimeout(themeSwitchTimerRef.current);
+      if (themeSwitchRafRef.current !== null) {
+        cancelAnimationFrame(themeSwitchRafRef.current);
+      }
+      if (themeSwitchRafInnerRef.current !== null) {
+        cancelAnimationFrame(themeSwitchRafInnerRef.current);
       }
       delete document.documentElement.dataset.themeSwitching;
     };
   }, []);
 
-  // Synchronized lightweight theme switch: locks themed surfaces onto one 220ms cycle with zero flicker
+  // Atomic instant theme flip: suppress transitions for 1 paint frame so all surfaces switch together with zero flicker
   const handleToggleTheme = useCallback(() => {
     const root = document.documentElement;
     root.dataset.themeSwitching = 'true';
-    if (themeSwitchTimerRef.current !== null) {
-      clearTimeout(themeSwitchTimerRef.current);
+    if (themeSwitchRafRef.current !== null) {
+      cancelAnimationFrame(themeSwitchRafRef.current);
+      themeSwitchRafRef.current = null;
     }
-    themeSwitchTimerRef.current = setTimeout(() => {
-      delete root.dataset.themeSwitching;
-      themeSwitchTimerRef.current = null;
-    }, 260);
+    if (themeSwitchRafInnerRef.current !== null) {
+      cancelAnimationFrame(themeSwitchRafInnerRef.current);
+      themeSwitchRafInnerRef.current = null;
+    }
     setSettings((prev) => {
       const nextTheme: UserSettings['theme'] = prev.theme === 'dark' ? 'light' : 'dark';
       const next = { ...prev, theme: nextTheme };
@@ -175,6 +181,13 @@ export default function App() {
       root.classList.toggle('dark', nextTheme === 'dark');
       saveUserSettings(next);
       return next;
+    });
+    themeSwitchRafRef.current = requestAnimationFrame(() => {
+      themeSwitchRafRef.current = null;
+      themeSwitchRafInnerRef.current = requestAnimationFrame(() => {
+        themeSwitchRafInnerRef.current = null;
+        delete root.dataset.themeSwitching;
+      });
     });
   }, []);
 
@@ -798,21 +811,10 @@ export default function App() {
           const wUser = (importInfo.whiteUser || parsed.metadata.white).trim().toLowerCase();
           const bUser = (importInfo.blackUser || parsed.metadata.black).trim().toLowerCase();
 
-          const fetchAvatar = async (username: string): Promise<string | undefined> => {
-            if (!username || username === '?' || username === 'white' || username === 'black') return undefined;
-            try {
-              const resp = await fetch(`/api/chesscom/player/${encodeURIComponent(username)}`);
-              if (!resp.ok) return undefined;
-              const json = (await resp.json()) as { avatar?: unknown };
-              return typeof json.avatar === 'string' && json.avatar.startsWith('http')
-                ? json.avatar
-                : undefined;
-            } catch {
-              return undefined;
-            }
-          };
-
-          Promise.all([fetchAvatar(wUser), fetchAvatar(bUser)]).then(([whiteAvatar, blackAvatar]) => {
+          Promise.all([
+            fetchChessComPlayerAvatar(wUser),
+            fetchChessComPlayerAvatar(bUser),
+          ]).then(([whiteAvatar, blackAvatar]) => {
             setPlayerAvatars((prev) =>
               prev.gameId === newId ? { gameId: newId, whiteAvatar, blackAvatar } : prev
             );
@@ -932,7 +934,6 @@ export default function App() {
                 page={activePage}
                 onOpenPlayMode={handleOpenPlayMode}
                 onGoToReview={() => handleSelectPage('review')}
-                onGoToLearn={() => handleSelectPage('learn')}
               />
             ) : (
           <div className="app-review-shell" data-testid="page-review">
@@ -976,13 +977,13 @@ export default function App() {
             </header>
 
             {/* Main Responsive Workspace */}
-      <main className="flex-1 min-h-0 flex flex-col lg:flex-row items-stretch justify-center gap-4 p-3 lg:px-5 lg:py-3 max-w-[1440px] w-full mx-auto">
+      <main className="flex-1 min-h-0 flex flex-col lg:flex-row items-stretch justify-center gap-4 p-3 lg:px-5 lg:py-3 max-w-[1640px] w-full mx-auto">
         {/* Left Main Area: Eval Bar + Player Bars + Chessboard */}
         <section aria-label="棋盘区域" className="flex-1 min-h-0 min-w-0 flex items-center justify-center">
           <div
             className="flex flex-col w-full"
             style={{
-              maxWidth: 'min(calc(100vw - 24px), calc(100vh - 135px), 690px)',
+              maxWidth: 'min(calc(100vw - 24px), calc(100vh - 135px), 840px)',
             }}
           >
             {/* Top Player Bar */}

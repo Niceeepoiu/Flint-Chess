@@ -47,6 +47,11 @@ import {
   upsertLobbyRoom,
 } from './lanProtocol';
 import { evaluatePositionFallback, parseUciInfoLine } from './uciParser';
+import {
+  fetchValidatedJson,
+  parseLichessGamesPayload,
+  throwForBadResponse,
+} from './publicChessApi';
 
 test('parses Kasparov vs Topalov 1999 PGN cleanly', () => {
   const game = parsePgnGame(KASPAROV_TOPALOV_PGN);
@@ -739,4 +744,57 @@ test('generates deterministic, valid, varied room piece icons from roomId', () =
   assert.ok(pieces.size >= 4);
   assert.equal(colors.size, 2);
   assert.equal(styles.size, 3);
+});
+
+test('parses Lichess NDJSON and JSON array payloads safely', () => {
+  const sampleGame = {
+    id: 'l-test-1',
+    pgn: MORPHY_OPERA_PGN,
+    winner: 'white',
+    createdAt: 1700000000000,
+    players: {
+      white: { user: { name: 'DrNykterstein' }, rating: 3100 },
+      black: { user: { name: 'Challenger' }, rating: 2800 },
+    },
+  };
+  const fromNdjson = parseLichessGamesPayload(`\n${JSON.stringify(sampleGame)}\n\n`);
+  assert.equal(fromNdjson.length, 1);
+  assert.equal(fromNdjson[0].white, 'DrNykterstein');
+
+  const fromArray = parseLichessGamesPayload(JSON.stringify([sampleGame]));
+  assert.equal(fromArray.length, 1);
+  assert.equal(fromArray[0].id, 'l-test-1');
+
+  assert.deepEqual(parseLichessGamesPayload('   '), []);
+});
+
+test('maps HTTP error responses to clear Chinese messages and rejects HTML SPA fallbacks', async () => {
+  assert.throws(
+    () => throwForBadResponse(new Response('', { status: 404 }), 'Chess.com'),
+    /未找到该 Chess\.com 用户/
+  );
+  assert.throws(
+    () => throwForBadResponse(new Response('', { status: 429 }), 'Lichess'),
+    /Lichess 请求过于频繁/
+  );
+  assert.throws(
+    () => throwForBadResponse(new Response('', { status: 502 }), 'Lichess'),
+    /Lichess API 请求失败 \(502\)/
+  );
+
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async () =>
+      new Response('<!DOCTYPE html><html><body>SPA</body></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      })) as typeof fetch;
+
+    await assert.rejects(
+      () => fetchValidatedJson('https://api.chess.com/pub/player/hikaru/games/archives', 'Chess.com'),
+      /返回了非 JSON 内容/
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

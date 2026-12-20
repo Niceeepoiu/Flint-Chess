@@ -5,10 +5,13 @@ import {
   PRESET_CLASSIC_GAMES,
   appendUniqueGames,
   extractChessComArchiveYm,
-  parseChessComGames,
-  parseLichessNdjson,
   resolveQueriedGameOutcome,
 } from '../utils/chessLogic';
+import {
+  fetchChessComArchiveByYm,
+  fetchChessComLatestGames,
+  fetchLichessPublicGames,
+} from '../utils/publicChessApi';
 
 const PAGE_SIZE = 20;
 
@@ -80,21 +83,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     const version = queryVersionRef.current;
     setLoading(true);
     try {
-      const resp = await fetch(`/api/chesscom/games/${encodeURIComponent(user)}`);
-      const json = (await resp.json()) as {
-        games?: unknown[];
-        archives?: string[];
-        archiveIndex?: number;
-        error?: string;
-      };
-      if (!resp.ok) {
-        throw new Error(json.error || `Chess.com API 请求失败 (${resp.status})`);
-      }
+      const { games: parsed, archives, archiveIndex: loadedIdx } =
+        await fetchChessComLatestGames(user);
       if (queryVersionRef.current !== version) return;
 
-      const parsed = parseChessComGames(json.games || []);
-      const archives = Array.isArray(json.archives) ? json.archives : [];
-      const loadedIdx = typeof json.archiveIndex === 'number' ? json.archiveIndex : -1;
       const nextIdx = loadedIdx - 1;
 
       if (parsed.length === 0 && nextIdx < 0) {
@@ -134,16 +126,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     const version = queryVersionRef.current;
     setLoading(true);
     try {
-      const resp = await fetch(`/api/lichess/games/${encodeURIComponent(user)}?max=${PAGE_SIZE}`);
-      if (!resp.ok) {
-        const errJson = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errJson.error || `Lichess API 请求失败 (${resp.status})`);
-      }
-
-      const text = await resp.text();
+      const { games: parsed } = await fetchLichessPublicGames(user, { max: PAGE_SIZE });
       if (queryVersionRef.current !== version) return;
 
-      const parsed = parseLichessNdjson(text);
       if (parsed.length === 0) {
         throw new Error(`Lichess 用户 "${user}" 暂无可导出的对局`);
       }
@@ -191,17 +176,8 @@ export const ImportModal: React.FC<ImportModalProps> = ({
           idx--;
           if (!ym) continue;
 
-          const resp = await fetch(
-            `/api/chesscom/games/${encodeURIComponent(fetchedQueryUser)}?archive=${encodeURIComponent(ym)}`
-          );
+          const parsed = await fetchChessComArchiveByYm(fetchedQueryUser, ym);
           if (queryVersionRef.current !== version) return;
-          if (!resp.ok) {
-            const errJson = (await resp.json().catch(() => ({}))) as { error?: string };
-            throw new Error(errJson.error || `Chess.com 归档请求失败 (${resp.status})`);
-          }
-
-          const json = (await resp.json()) as { games?: unknown[] };
-          const parsed = parseChessComGames(json.games || []);
           if (parsed.length === 0) continue;
 
           const nextChunk = parsed.slice(0, PAGE_SIZE);
@@ -244,18 +220,11 @@ export const ImportModal: React.FC<ImportModalProps> = ({
     setLoadingMore(true);
     try {
       const until = Math.floor(oldestMs) - 1;
-      const resp = await fetch(
-        `/api/lichess/games/${encodeURIComponent(fetchedQueryUser)}?max=${PAGE_SIZE}&until=${until}`
-      );
+      const { games: parsed } = await fetchLichessPublicGames(fetchedQueryUser, {
+        max: PAGE_SIZE,
+        until,
+      });
       if (queryVersionRef.current !== version) return;
-      if (!resp.ok) {
-        const errJson = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errJson.error || `Lichess 加载更多失败 (${resp.status})`);
-      }
-
-      const text = await resp.text();
-      if (queryVersionRef.current !== version) return;
-      const parsed = parseLichessNdjson(text);
 
       const { merged, addedCount } = appendUniqueGames(fetchedGames, parsed);
       setFetchedGames(merged);

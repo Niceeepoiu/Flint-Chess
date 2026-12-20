@@ -54,57 +54,12 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
-  /* Synchronized lightweight theme color transitions (no transition: all) */
-  html,
-  body,
-  .app-shell,
-  .app-sidebar,
-  .app-mobile-bar,
-  .app-nav-item,
-  .app-tool-btn,
-  .app-main,
-  .app-page-center,
-  .app-home-cta,
-  .home-dashboard,
-  .home-card,
-  .home-card-icon,
-  .play-mode-tabs,
-  .play-mode-tab,
-  .review-topbar,
-  .settings-theme-btn,
-  [data-testid="settings-modal"] > div,
-  [data-testid="eval-graph-container"] {
-    transition:
-      background-color 220ms ease,
-      color 220ms ease,
-      border-color 220ms ease;
-  }
-
-  /* Lock all themed surfaces onto one synchronized 220ms cycle during theme toggle */
-  :root[data-theme-switching="true"] .app-shell,
-  :root[data-theme-switching="true"] .app-sidebar,
-  :root[data-theme-switching="true"] .app-mobile-bar,
-  :root[data-theme-switching="true"] .app-content-col,
-  :root[data-theme-switching="true"] .review-topbar,
-  :root[data-theme-switching="true"] .home-dashboard,
-  :root[data-theme-switching="true"] .home-card,
-  :root[data-theme-switching="true"] .home-card-icon,
-  :root[data-theme-switching="true"] .app-page-center,
-  :root[data-theme-switching="true"] .app-placeholder-icon,
-  :root[data-theme-switching="true"] .play-mode-tabs,
-  :root[data-theme-switching="true"] .play-mode-tab,
-  :root[data-theme-switching="true"] [data-testid="chess-board"],
-  :root[data-theme-switching="true"] [data-testid="eval-graph-container"],
-  :root[data-theme-switching="true"] [data-testid="eval-graph"] rect,
-  :root[data-theme-switching="true"] [data-testid="eval-graph"] path,
-  :root[data-theme-switching="true"] aside[aria-label="分析与复盘面板"],
-  :root[data-theme-switching="true"] aside[aria-label="分析与复盘面板"] *:not(.theme-icon),
-  :root[data-theme-switching="true"] [data-testid="settings-modal"] > div,
-  :root[data-theme-switching="true"] [data-testid="settings-modal"] > div *:not(.theme-icon):not(.animate-modal-in) {
-    transition-property: background-color, color, border-color, fill, stroke !important;
-    transition-duration: 220ms !important;
-    transition-timing-function: ease !important;
-    transition-delay: 0ms !important;
+  /* Atomic instant theme switch: suppress transitions for a single paint frame to eliminate flicker */
+  :root[data-theme-switching="true"],
+  :root[data-theme-switching="true"] *,
+  :root[data-theme-switching="true"] *::before,
+  :root[data-theme-switching="true"] *::after {
+    transition: none !important;
   }
 
   .font-mono-tabular {
@@ -228,6 +183,11 @@
   cursor: pointer;
   color: var(--text-primary);
   min-width: 0;
+  transition: color 160ms ease, opacity 160ms ease, transform 160ms ease;
+}
+
+.app-brand-link:hover {
+  opacity: 0.88;
 }
 
 .flint-brand-badge {
@@ -535,10 +495,19 @@
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease,
+    border-color 160ms ease,
+    transform 160ms ease;
 }
 
 .settings-theme-btn:hover {
   background-color: var(--bg-hover);
+}
+
+.settings-theme-btn:active {
+  transform: scale(0.98);
 }
 
 .theme-icon-wrap {
@@ -833,6 +802,10 @@
   .home-grid-secondary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .home-grid-secondary.is-single {
+    grid-template-columns: 1fr;
+  }
 }
 
 .home-card {
@@ -887,6 +860,11 @@
   border: 1px solid var(--border-subtle);
   color: var(--accent-green);
   flex-shrink: 0;
+  transition:
+    background-color 170ms ease,
+    color 170ms ease,
+    border-color 170ms ease,
+    transform 170ms ease;
 }
 
 .home-card-secondary .home-card-icon {
@@ -966,10 +944,20 @@
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
+  transition:
+    background-color 170ms ease,
+    color 170ms ease,
+    border-color 170ms ease,
+    transform 170ms ease;
 }
 
 .play-mode-tab:hover {
+  background-color: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.play-mode-tab:active {
+  transform: scale(0.98);
 }
 
 .play-mode-tab.is-active {
@@ -1044,13 +1032,14 @@
   justify-content: center;
   gap: 18px;
   width: 100%;
-  max-width: 1120px;
+  max-width: min(1480px, calc(100vw - 40px));
 }
 
 @media (min-width: 1024px) {
   .play-board-layout {
     flex-direction: row;
     align-items: flex-start;
+    max-width: min(1480px, calc(100vw - 240px));
   }
 }
 
@@ -1058,9 +1047,19 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: min(calc(100vw - 32px), calc(100vh - 180px), 620px);
+  max-width: min(calc(100vw - 32px), calc(100vh - 185px), 680px);
   margin: 0 auto;
   flex: 1 1 auto;
+}
+
+@media (min-width: 1024px) {
+  .play-board-col {
+    max-width: min(calc(100vw - 600px), calc(100vh - 185px), 820px);
+  }
+
+  .play-board-layout.is-spectator-review .play-board-col {
+    max-width: min(calc(100vw - 680px), calc(100vh - 185px), 820px);
+  }
 }
 
 .play-bar-inset {
@@ -1295,11 +1294,19 @@
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  transition:
+    background-color 165ms ease,
+    border-color 165ms ease,
+    color 165ms ease,
+    transform 165ms ease;
 }
 
 .lan-btn:hover:not(:disabled) {
   background-color: var(--bg-hover);
+}
+
+.lan-btn:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .lan-btn:disabled {
@@ -1924,7 +1931,19 @@
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease,
+    border-color 160ms ease,
+    transform 160ms ease;
+}
+
+.lan-role-seg-btn:hover {
+  color: var(--text-primary);
+}
+
+.lan-role-seg-btn:active {
+  transform: scale(0.98);
 }
 
 .lan-role-seg-btn.is-active {
@@ -2078,6 +2097,11 @@
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  transition: color 160ms ease, background-color 160ms ease;
+}
+
+.lan-spectator-toggle:hover {
+  color: var(--text-primary);
 }
 
 .lan-spectator-toggle > span {
@@ -2754,6 +2778,64 @@
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
+}
+
+/* Progressive enhancement: continuous-curvature Squircle corners (preserves circles & 999px capsules) */
+@supports (corner-shape: squircle) {
+  .flint-brand-badge,
+  .app-drawer-close,
+  .app-nav-item,
+  .app-tool-btn,
+  .control-tip-portal,
+  .control-tip-kbd,
+  .settings-theme-btn,
+  .app-icon-btn,
+  .app-placeholder-icon,
+  .app-home-cta,
+  .home-card,
+  .home-card-icon,
+  .play-mode-tabs,
+  .play-mode-tab,
+  .settings-piece-btn,
+  .play-side-panel,
+  .play-seg-row,
+  .play-seg-btn,
+  .lan-btn,
+  .lan-input,
+  .lan-select,
+  .lan-empty-card,
+  .lan-room-card,
+  .lan-room-code-badge,
+  .lan-icon-mini,
+  .lan-meta-list,
+  .lan-spectator-eval,
+  .lan-moves-panel,
+  .lan-modal-card,
+  .settings-seg-grid,
+  .settings-seg-btn,
+  .player-clock-pill,
+  .play-tc-chip,
+  .lan-custom-tc-row,
+  .lan-toolbar-card,
+  .lan-role-seg,
+  .lan-role-seg-btn,
+  .lan-tc-tag,
+  .lan-config-switches,
+  .lan-draw-banner,
+  .lan-chat-panel,
+  .lan-room-icon-badge,
+  .lan-icon-picker,
+  .lan-icon-picker-chip,
+  .lan-icon-rand-btn,
+  .lan-ready-panel,
+  .rounded,
+  .rounded-sm,
+  .rounded-md,
+  .rounded-lg,
+  .rounded-xl,
+  .rounded-xs {
+    corner-shape: squircle;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
