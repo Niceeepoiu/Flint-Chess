@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Chess } from 'chess.js';
 import type {
   BoardThemeId,
   EndgameOutcome,
   EngineArrow,
   MoveClassification,
+  MoveInputMode,
   PieceColor,
   PieceType,
   UserAnnotationColor,
@@ -22,6 +24,7 @@ interface ChessBoardProps {
   flipped: boolean;
   boardTheme?: BoardThemeId;
   interactive?: boolean;
+  moveInputMode?: MoveInputMode;
   lastMove?: { from: string; to: string } | null;
   engineArrows?: EngineArrow[];
   showBestMoveArrow?: boolean;
@@ -246,6 +249,7 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
   flipped,
   boardTheme = 'lichess-brown',
   interactive = true,
+  moveInputMode = 'both',
   lastMove,
   engineArrows = [],
   showBestMoveArrow = true,
@@ -282,13 +286,14 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
 
   const themePalette = BOARD_THEMES[boardTheme] || BOARD_THEMES['lichess-brown'];
 
-  // Drag-and-drop piece state
+  // Drag-and-drop piece state (squareSize captured from getBoundingClientRect for zero-offset tracking)
   const [dragState, setDragState] = useState<{
     from: string;
     color: PieceColor;
     type: PieceType;
     clientX: number;
     clientY: number;
+    squareSize: number;
   } | null>(null);
 
   // Pending pawn promotion modal
@@ -732,11 +737,20 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
       }
     };
 
+    const handleCancel = () => setDragState(null);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDragState(null);
+    };
+
     window.addEventListener('mousemove', handleMove);
     window.addEventListener('mouseup', handleUp);
+    window.addEventListener('blur', handleCancel);
+    window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('mousemove', handleMove);
       window.removeEventListener('mouseup', handleUp);
+      window.removeEventListener('blur', handleCancel);
+      window.removeEventListener('keydown', handleKeyDown);
     };
   }, [dragState, getSquareFromPointer, attemptMove]);
 
@@ -821,20 +835,33 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
       return;
     }
 
-    if (selectedSquare && selectedSquare !== square && legalTargets.has(square)) {
+    const allowClick = moveInputMode === 'click' || moveInputMode === 'both';
+    const allowDrag = moveInputMode === 'drag' || moveInputMode === 'both';
+
+    if (allowClick && selectedSquare && selectedSquare !== square && legalTargets.has(square)) {
       attemptMove(selectedSquare, square, false);
       return;
     }
 
     if (piece && piece.color === turn) {
-      setSelectedSquare((prev) => (prev === square ? null : square));
-      setDragState({
-        from: square,
-        color: piece.color,
-        type: piece.type,
-        clientX: e.clientX,
-        clientY: e.clientY,
-      });
+      if (allowClick) {
+        setSelectedSquare((prev) => (prev === square ? null : square));
+      } else {
+        setSelectedSquare(null);
+      }
+
+      if (allowDrag) {
+        const rect = boardRef.current?.getBoundingClientRect();
+        const squareSize = rect && rect.width > 0 ? rect.width / 8 : 56;
+        setDragState({
+          from: square,
+          color: piece.color,
+          type: piece.type,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          squareSize,
+        });
+      }
     } else {
       setSelectedSquare(null);
     }
@@ -1178,21 +1205,23 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
         })}
       </div>
 
-      {/* Dragging piece floating ghost */}
-      {dragState && interactive && (
-        <div
-          className="fixed z-50 pointer-events-none"
-          style={{
-            left: dragState.clientX,
-            top: dragState.clientY,
-            width: boardRef.current ? boardRef.current.clientWidth / 8 : 56,
-            height: boardRef.current ? boardRef.current.clientWidth / 8 : 56,
-            transform: 'translate(-50%, -50%) scale(1.08)',
-          }}
-        >
-          <ChessPieceSvg color={dragState.color} type={dragState.type} />
-        </div>
-      )}
+      {/* Dragging piece floating ghost portaled to document.body to avoid transformed ancestors offsetting fixed coordinates */}
+      {dragState && interactive && typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-testid="drag-piece-ghost"
+            className="chess-drag-ghost"
+            style={{
+              left: `${dragState.clientX}px`,
+              top: `${dragState.clientY}px`,
+              width: `${dragState.squareSize}px`,
+              height: `${dragState.squareSize}px`,
+            }}
+          >
+            <ChessPieceSvg color={dragState.color} type={dragState.type} />
+          </div>,
+          document.body
+        )}
 
       {/* Pawn Promotion Picker Modal */}
       {pendingPromotion && interactive && (

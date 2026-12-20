@@ -16,13 +16,17 @@ export type MoveClassification =
   | 'forced';
 
 export type BoardThemeId = 'lichess-brown' | 'forest-green' | 'slate-blue' | 'soft-walnut';
+export type PieceStyleId = 'cburnett' | 'merida' | 'alpha';
 export type AccentColorId = 'olive' | 'indigo' | 'amber' | 'teal';
+export type MoveInputMode = 'click' | 'drag' | 'both';
 
 export interface UserSettings {
   theme: 'light' | 'dark';
   boardTheme: BoardThemeId;
+  pieceStyle: PieceStyleId;
   accentColor: AccentColorId;
   showEngineArrows: boolean;
+  moveInputMode: MoveInputMode;
 }
 
 export interface GameMetadata {

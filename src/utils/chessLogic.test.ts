@@ -23,7 +23,25 @@ import {
   resolveQueriedGameOutcome,
   uciListToSan,
 } from './chessLogic';
-import { LICHESS_SOUND_URLS, SOUND_LEVELS } from './sound';
+import { LICHESS_SOUND_URLS, SOUND_COOLDOWN_MS, SOUND_LEVELS, resolveMoveSoundType } from './sound';
+import {
+  DEFAULT_LAN_ROOM_CONFIG,
+  LAN_LOBBY_PEER_ID,
+  TIME_CONTROL_CATEGORIES,
+  buildPgnFromMoves,
+  clampCustomTime,
+  createInitialClock,
+  filterVisibleChatMessages,
+  formatClockMs,
+  formatTimeControlLabel,
+  generateRoomCode,
+  hasDuplicateNickname,
+  isValidRoomCode,
+  normalizeNickname,
+  pruneStaleRooms,
+  sortLobbyRooms,
+  upsertLobbyRoom,
+} from './lanProtocol';
 import { evaluatePositionFallback, parseUciInfoLine } from './uciParser';
 
 test('parses Kasparov vs Topalov 1999 PGN cleanly', () => {
@@ -517,6 +535,161 @@ test('supports full Chess.com parsing without 20-game cap, timestampMs, deduplic
     null
   );
 });
+
+test('resolves mutually exclusive move sound priorities and reuses Move.mp3 for checks', () => {
+  assert.equal(LICHESS_SOUND_URLS.check, LICHESS_SOUND_URLS.move);
+  assert.ok(SOUND_COOLDOWN_MS >= 60 && SOUND_COOLDOWN_MS <= 80);
+
+  // Checkmate / game over always wins over capture and check
+  assert.equal(
+    resolveMoveSoundType({ isCheckmate: true, isCapture: true, isCheck: true }),
+    'end'
+  );
+  assert.equal(
+    resolveMoveSoundType({ isGameOver: true, isCapture: true }),
+    'end'
+  );
+
+  // Capture wins over check (prevents double audio stutter on capturing check)
+  assert.equal(resolveMoveSoundType({ isCapture: true, isCheck: true }), 'capture');
+
+  // Check uses dedicated check branch (which plays Move.mp3)
+  assert.equal(resolveMoveSoundType({ isCheck: true }), 'check');
+
+  // Normal move, castle, promotion all map cleanly to move
+  assert.equal(resolveMoveSoundType({}), 'move');
+  assert.equal(resolveMoveSoundType({ isCastle: true }), 'move');
+  assert.equal(resolveMoveSoundType({ isPromotion: true }), 'move');
+});
+
+test('handles LAN lobby room codes, strict duplicate nickname detection, pruning, and sorting', () => {
+  assert.equal(LAN_LOBBY_PEER_ID, 'flint-chess-classroom-lobby');
+  assert.equal(isValidRoomCode('4829'), true);
+  assert.equal(isValidRoomCode('482'), false);
+  assert.equal(isValidRoomCode('abcd'), false);
+
+  const generated = generateRoomCode(['1000']);
+  assert.equal(isValidRoomCode(generated), true);
+  assert.notEqual(generated, '1000');
+
+  assert.equal(hasDuplicateNickname('小明', ['小红']), false);
+  assert.equal(hasDuplicateNickname('小明', ['小明']), true);
+  assert.equal(hasDuplicateNickname('Alice', ['alice']), true);
+  assert.equal(normalizeNickname('   ', '观众'), '观众');
+
+  const now = 100_000;
+  const rooms = [
+    { roomId: '1111', hostName: 'A', playersCount: 2, spectatorsCount: 1, status: 'playing' as const, config: DEFAULT_LAN_ROOM_CONFIG, updatedAt: now - 1000 },
+    { roomId: '2222', hostName: 'B', playersCount: 1, spectatorsCount: 0, status: 'waiting' as const, config: DEFAULT_LAN_ROOM_CONFIG, updatedAt: now - 2000 },
+    { roomId: '3333', hostName: 'Stale', playersCount: 1, spectatorsCount: 0, status: 'waiting' as const, config: DEFAULT_LAN_ROOM_CONFIG, updatedAt: now - 30_000 },
+  ];
+  const fresh = pruneStaleRooms(rooms, now, 20_000);
+  assert.equal(fresh.length, 2);
+
+  const sorted = sortLobbyRooms(fresh);
+  assert.equal(sorted[0].roomId, '2222');
+  assert.equal(sorted[1].roomId, '1111');
+
+  const updated = upsertLobbyRoom(
+    fresh,
+    { roomId: '2222', hostName: 'B', playersCount: 2, spectatorsCount: 2, status: 'playing', config: DEFAULT_LAN_ROOM_CONFIG, updatedAt: now },
+    now
+  );
+  assert.equal(updated.find((r) => r.roomId === '2222')?.playersCount, 2);
+});
+
+test('formats time controls, clocks, filters chat visibility, and builds valid PGN', () => {
+  assert.equal(TIME_CONTROL_CATEGORIES.length, 4);
+  assert.equal(formatTimeControlLabel('3+2'), '超快棋 3+2');
+  assert.equal(formatTimeControlLabel('1+0'), '子弹棋 1+0');
+  assert.equal(formatTimeControlLabel('15+10'), '快棋 15+10');
+  assert.equal(formatTimeControlLabel('30+0'), '慢棋 30+0');
+  assert.equal(formatTimeControlLabel('unlimited'), '不限时');
+
+  assert.equal(formatClockMs(180_000, false), '3:00');
+  assert.equal(formatClockMs(9_400, false), '0:09.4');
+  assert.equal(formatClockMs(0, true), '∞');
+
+  const msgs = [
+    { id: '1', senderPeerId: 'p1', senderName: '白方', senderRole: 'player' as const, text: '你好', createdAt: 1 },
+    { id: '2', senderPeerId: 's1', senderName: '观众甲', senderRole: 'spectator' as const, text: '好棋', createdAt: 2 },
+  ];
+
+  // Chat disabled -> empty for everyone
+  assert.equal(
+    filterVisibleChatMessages(msgs, 'spectator', { timeControl: '3+2', allowChat: false, playersSeeSpectatorChat: true }).length,
+    0
+  );
+  // Hide spectator chat from players only
+  const playerVisible = filterVisibleChatMessages(msgs, 'player', {
+    timeControl: '3+2',
+    allowChat: true,
+    playersSeeSpectatorChat: false,
+  });
+  assert.equal(playerVisible.length, 1);
+  assert.equal(playerVisible[0].senderRole, 'player');
+
+  // Spectators always see all messages when chat is enabled
+  const specVisible = filterVisibleChatMessages(msgs, 'spectator', {
+    timeControl: '3+2',
+    allowChat: true,
+    playersSeeSpectatorChat: false,
+  });
+  assert.equal(specVisible.length, 2);
+
+  // Build PGN ready for Review import
+  const pgn = buildPgnFromMoves({
+    event: '测试对局',
+    white: '小明',
+    black: '小红',
+    result: '1-0',
+    timeControl: '3+2',
+    date: '2026.12.19',
+    movesSan: ['e4', 'e5', 'Nf3', 'Nc6'],
+  });
+  assert.ok(pgn.includes('[White "小明"]'));
+  assert.ok(pgn.includes('[Black "小红"]'));
+  assert.ok(pgn.includes('[Result "1-0"]'));
+  assert.ok(pgn.includes('[TimeControl "180+2"]'));
+  const reparsed = parsePgnGame(pgn);
+  assert.equal(reparsed.moves.length, 4);
+
+  // Custom time control clamping, formatting, clock init, and PGN header
+  assert.deepEqual(clampCustomTime({ customMinutes: 0, customIncrementSec: -5 }), {
+    minutes: 1,
+    incrementSec: 0,
+  });
+  assert.deepEqual(clampCustomTime({ customMinutes: 999, customIncrementSec: 300 }), {
+    minutes: 180,
+    incrementSec: 120,
+  });
+  assert.equal(
+    formatTimeControlLabel('custom', { customMinutes: 7, customIncrementSec: 5 }),
+    '自定义 7+5'
+  );
+  const customClock = createInitialClock({
+    timeControl: 'custom',
+    customMinutes: 7,
+    customIncrementSec: 5,
+  });
+  assert.equal(customClock.whiteMs, 420_000);
+  assert.equal(customClock.blackMs, 420_000);
+  assert.equal(customClock.unlimited, false);
+
+  const customPgn = buildPgnFromMoves({
+    event: '自定义测试',
+    white: '甲',
+    black: '乙',
+    result: '1/2-1/2',
+    timeControl: 'custom',
+    customMinutes: 7,
+    customIncrementSec: 5,
+    date: '2026.12.19',
+    movesSan: ['d4', 'd5'],
+  });
+  assert.ok(customPgn.includes('[TimeControl "420+5"]'));
+});
+
 
 
 

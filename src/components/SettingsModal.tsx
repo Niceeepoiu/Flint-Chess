@@ -1,7 +1,14 @@
 import React from 'react';
 import { Check, Moon, Sun, Volume2, VolumeX, X } from 'lucide-react';
-import type { AccentColorId, BoardThemeId, UserSettings } from '../types/chess';
-import { ACCENT_COLORS, BOARD_THEMES } from '../utils/settings';
+import type {
+  AccentColorId,
+  BoardThemeId,
+  MoveInputMode,
+  PieceStyleId,
+  UserSettings,
+} from '../types/chess';
+import { ACCENT_COLORS, BOARD_THEMES, MOVE_INPUT_MODES, PIECE_STYLES } from '../utils/settings';
+import { ChessPieceSvg } from './ChessPieces';
 
 interface SettingsModalProps {
   open: boolean;
@@ -109,7 +116,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          {/* 2. Board Theme */}
+          {/* 1.5 Move Input Mode */}
+          <section className="space-y-2">
+            <h3 className="text-xs font-semibold text-[var(--text-secondary)]">走子操作方式</h3>
+            <div className="settings-seg-grid" role="group" aria-label="走子操作方式">
+              {(Object.keys(MOVE_INPUT_MODES) as MoveInputMode[]).map((mode) => {
+                const active = settings.moveInputMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    data-testid={`move-input-option-${mode}`}
+                    aria-pressed={active}
+                    onClick={() => onUpdateSettings({ moveInputMode: mode })}
+                    className={`settings-seg-btn ${active ? 'is-active' : ''}`}
+                  >
+                    {MOVE_INPUT_MODES[mode].name}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 2. Piece Style (Cburnett / Merida / Alpha) */}
+          <section className="space-y-2">
+            <h3 className="text-xs font-semibold text-[var(--text-secondary)]">棋子样式</h3>
+            <div className="grid grid-cols-3 gap-2">
+              {(Object.keys(PIECE_STYLES) as PieceStyleId[]).map((id) => {
+                const styleOpt = PIECE_STYLES[id];
+                const active = settings.pieceStyle === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    data-testid={`piece-style-option-${id}`}
+                    aria-pressed={active}
+                    onClick={() => onUpdateSettings({ pieceStyle: id })}
+                    className={`settings-piece-btn ${active ? 'is-active' : ''}`}
+                  >
+                    <span className="settings-piece-preview" aria-hidden="true">
+                      <ChessPieceSvg color="w" type="n" styleOverride={id} className="w-6 h-6" />
+                      <ChessPieceSvg color="b" type="k" styleOverride={id} className="w-6 h-6" />
+                    </span>
+                    <span className="text-xs font-medium text-[var(--text-primary)] truncate">
+                      {styleOpt.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* 3. Board Theme */}
           <section className="space-y-2">
             <h3 className="text-xs font-semibold text-[var(--text-secondary)]">棋盘样式</h3>
             <div className="grid grid-cols-2 gap-2">
@@ -145,7 +203,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          {/* 3. Accent Color */}
+          {/* 4. Accent Color */}
           <section className="space-y-2">
             <h3 className="text-xs font-semibold text-[var(--text-secondary)]">主题强调色</h3>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">

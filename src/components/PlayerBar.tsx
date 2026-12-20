@@ -12,6 +12,8 @@ interface PlayerBarProps {
   materialAdvantage: number; // positive if THIS player is ahead
   isTurn: boolean;
   accuracy?: number | null;
+  clockText?: string;
+  clockLow?: boolean;
 }
 
 const AVATAR_PALETTE = [
@@ -45,6 +47,8 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   materialAdvantage,
   isTurn,
   accuracy,
+  clockText,
+  clockLow = false,
 }) => {
   const [imgError, setImgError] = useState(false);
 
@@ -111,7 +115,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
         )}
       </div>
 
-      <div className="flex items-center gap-1.5 shrink-0 max-w-[46%]">
+      <div className="flex items-center gap-1.5 shrink-0 max-w-[54%]">
         {capturedPieces.length > 0 && (
           <div
             className="flex items-center -space-x-1.5 px-1 py-0.5 rounded bg-[var(--bg-panel)] border border-[var(--border-subtle)]/70 overflow-hidden"
@@ -141,6 +145,14 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
         {accuracy !== null && accuracy !== undefined && (
           <span className="font-mono-tabular text-[11px] sm:text-xs font-semibold px-1.5 py-0.5 rounded bg-[var(--bg-panel)] border border-[var(--border-subtle)] text-[var(--text-primary)] shrink-0">
             {accuracy.toFixed(1)}%
+          </span>
+        )}
+        {clockText !== undefined && (
+          <span
+            data-testid={`player-clock-${color}`}
+            className={`player-clock-pill ${isTurn ? 'is-turn' : ''} ${clockLow ? 'is-low' : ''}`}
+          >
+            {clockText}
           </span>
         )}
       </div>

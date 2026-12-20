@@ -42,9 +42,9 @@ import {
 } from './utils/chessLogic';
 import { ACCENT_COLORS, loadUserSettings, saveUserSettings } from './utils/settings';
 import { sharedStockfish } from './utils/stockfishEngine';
-import { soundPlayer } from './utils/sound';
+import { playMoveFeedback, soundPlayer } from './utils/sound';
 import { ChessBoard } from './components/ChessBoard';
-import { preloadCburnettPieces } from './components/ChessPieces';
+import { PieceStyleProvider, preloadPieceStyle } from './components/ChessPieces';
 import { EvalBar } from './components/EvalBar';
 import { PlayerBar } from './components/PlayerBar';
 import { EvalGraph } from './components/EvalGraph';
@@ -58,6 +58,8 @@ import { ToastBanner, type ToastMessage } from './components/ToastBanner';
 import { ControlTip } from './components/ControlTip';
 import { SidebarNav, type AppPage } from './components/SidebarNav';
 import { PlaceholderPage, type PlayMode } from './components/PlaceholderPage';
+import { PlayView } from './components/PlayView';
+import { LanSessionProvider } from './contexts/LanSessionContext';
 
 type RightTab = 'review' | 'analysis' | 'info';
 
@@ -212,9 +214,14 @@ export default function App() {
     soundPlayer.setEnabled(soundEnabled);
   }, [soundEnabled]);
 
-  // Subscribe to Stockfish engine status, preload cburnett piece SVGs & Lichess sounds
+  // Preload active piece style whenever it changes so switching sets feels crisp and flicker-free
   useEffect(() => {
-    preloadCburnettPieces();
+    preloadPieceStyle(settings.pieceStyle);
+  }, [settings.pieceStyle]);
+
+  // Subscribe to Stockfish engine status, preload default piece SVGs & Lichess sounds
+  useEffect(() => {
+    preloadPieceStyle('cburnett');
     soundPlayer.preloadAll();
     const unsub = sharedStockfish.subscribeStatus(setEngineStatus);
     sharedStockfish.ensureReady().catch(() => {});
@@ -392,12 +399,13 @@ export default function App() {
       if (ply <= 0) return;
       const m = game.moves[ply - 1];
       if (!m) return;
-      if (m.isCheckmate) soundPlayer.playMove('end');
-      else if (m.isCheck) soundPlayer.playMove('check');
-      else if (m.promotion) soundPlayer.playMove('promote');
-      else if (m.captured) soundPlayer.playMove('capture');
-      else if (m.flags.includes('k') || m.flags.includes('q')) soundPlayer.playMove('castle');
-      else soundPlayer.playMove('move');
+      playMoveFeedback({
+        isCheckmate: m.isCheckmate,
+        isCapture: Boolean(m.captured),
+        isCheck: m.isCheck,
+        isCastle: m.flags.includes('k') || m.flags.includes('q'),
+        isPromotion: Boolean(m.promotion),
+      });
     },
     [game.moves]
   );
@@ -499,13 +507,14 @@ export default function App() {
           }
         }
 
-        if (chess.isCheckmate()) soundPlayer.playMove('end');
-        else if (chess.inCheck()) soundPlayer.playMove('check');
-        else if (moveObj.promotion) soundPlayer.playMove('promote');
-        else if (moveObj.captured) soundPlayer.playMove('capture');
-        else if (moveObj.flags.includes('k') || moveObj.flags.includes('q'))
-          soundPlayer.playMove('castle');
-        else soundPlayer.playMove('move');
+        playMoveFeedback({
+          isCheckmate: chess.isCheckmate(),
+          isGameOver: chess.isGameOver(),
+          isCapture: Boolean(moveObj.captured),
+          isCheck: chess.inCheck(),
+          isCastle: moveObj.flags.includes('k') || moveObj.flags.includes('q'),
+          isPromotion: Boolean(moveObj.promotion),
+        });
 
         const newVarMove: ParsedMove = {
           ply: currentPly + variationMoves.length + 1,
@@ -557,13 +566,14 @@ export default function App() {
             return;
           }
         }
-        if (chess.isCheckmate()) soundPlayer.playMove('end');
-        else if (chess.inCheck()) soundPlayer.playMove('check');
-        else if (moveObj.promotion) soundPlayer.playMove('promote');
-        else if (moveObj.captured) soundPlayer.playMove('capture');
-        else if (moveObj.flags.includes('k') || moveObj.flags.includes('q'))
-          soundPlayer.playMove('castle');
-        else soundPlayer.playMove('move');
+        playMoveFeedback({
+          isCheckmate: chess.isCheckmate(),
+          isGameOver: chess.isGameOver(),
+          isCapture: Boolean(moveObj.captured),
+          isCheck: chess.inCheck(),
+          isCastle: moveObj.flags.includes('k') || moveObj.flags.includes('q'),
+          isPromotion: Boolean(moveObj.promotion),
+        });
         setVariationMoves((prev) => [
           ...prev,
           {
@@ -816,6 +826,16 @@ export default function App() {
     [showToast]
   );
 
+  // One-click Review jump from AI or LAN PK finished games
+  const handleOpenReviewWithPgn = useCallback(
+    (pgn: string, title: string) => {
+      handleLoadPgn(pgn, title, { source: 'pgn' });
+      setActivePage('review');
+      setIsAutoPlaying(false);
+    },
+    [handleLoadPgn]
+  );
+
   // Preview recommended move arrow in Review mode
   const handlePreviewBestMove = useCallback(
     (uci: string) => {
@@ -880,29 +900,39 @@ export default function App() {
       : 0;
 
   return (
-    <div className="app-shell">
-      <SidebarNav
-        activePage={activePage}
-        collapsed={sidebarCollapsed}
-        mobileOpen={mobileNavOpen}
-        onSelectPage={handleSelectPage}
-        onToggleCollapse={handleToggleSidebarCollapse}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenMobile={() => setMobileNavOpen(true)}
-        onCloseMobile={() => setMobileNavOpen(false)}
-      />
-
-      <div className="app-content-col">
-        {activePage !== 'review' ? (
-          <PlaceholderPage
-            page={activePage}
-            playMode={playMode}
-            onChangePlayMode={setPlayMode}
-            onOpenPlayMode={handleOpenPlayMode}
-            onGoToReview={() => handleSelectPage('review')}
-            onGoToLearn={() => handleSelectPage('learn')}
+    <LanSessionProvider onNotify={showToast}>
+      <PieceStyleProvider style={settings.pieceStyle}>
+        <div className="app-shell">
+          <SidebarNav
+            activePage={activePage}
+            collapsed={sidebarCollapsed}
+            mobileOpen={mobileNavOpen}
+            onSelectPage={handleSelectPage}
+            onToggleCollapse={handleToggleSidebarCollapse}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenMobile={() => setMobileNavOpen(true)}
+            onCloseMobile={() => setMobileNavOpen(false)}
           />
-        ) : (
+
+          <div className="app-content-col">
+            {activePage === 'play' ? (
+              <PlayView
+                playMode={playMode}
+                boardTheme={settings.boardTheme}
+                moveInputMode={settings.moveInputMode}
+                showEngineArrows={settings.showEngineArrows}
+                onChangePlayMode={setPlayMode}
+                onOpenReviewWithPgn={handleOpenReviewWithPgn}
+                onNotify={showToast}
+              />
+            ) : activePage !== 'review' ? (
+              <PlaceholderPage
+                page={activePage}
+                onOpenPlayMode={handleOpenPlayMode}
+                onGoToReview={() => handleSelectPage('review')}
+                onGoToLearn={() => handleSelectPage('learn')}
+              />
+            ) : (
           <div className="app-review-shell" data-testid="page-review">
             {/* Slim Review Workspace Header (Import entry belongs strictly to Review page) */}
             <header className="review-topbar">
@@ -978,6 +1008,7 @@ export default function App() {
                   boardKey={game.id}
                   flipped={flipped}
                   boardTheme={settings.boardTheme}
+                  moveInputMode={settings.moveInputMode}
                   interactive={activeTab !== 'review'}
                   lastMove={currentLastMove}
                   engineArrows={displayedEngineArrows}
@@ -1278,7 +1309,9 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
       />
 
-      <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
-    </div>
+        <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+        </div>
+      </PieceStyleProvider>
+    </LanSessionProvider>
   );
 }

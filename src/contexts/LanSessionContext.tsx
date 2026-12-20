@@ -1,0 +1,381 @@
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Chess } from 'chess.js';
+import type { PieceColor, PieceType } from '../types/chess';
+import {
+  isValidRoomCode,
+  type LanChatMessage,
+  type LanMoveRecord,
+  type LanParticipantRole,
+  type LanRoomConfig,
+  type LanRoomInfo,
+  type LanRoomSnapshot,
+} from '../utils/lanProtocol';
+import {
+  FlintLanLobby,
+  FlintLanRoomClient,
+  FlintLanRoomHost,
+  type LobbyConnectionState,
+} from '../utils/lanLobby';
+import { playMoveFeedback } from '../utils/sound';
+
+const NICKNAME_STORAGE_KEY = 'flint_lan_nickname_v1';
+
+function loadSavedNickname(): string {
+  try {
+    return window.localStorage.getItem(NICKNAME_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveNickname(name: string): void {
+  try {
+    window.localStorage.setItem(NICKNAME_STORAGE_KEY, name.trim().slice(0, 18));
+  } catch {
+    // ignore
+  }
+}
+
+export interface DuplicateNicknameConflict {
+  roomId: string;
+  role: LanParticipantRole;
+  attemptedName: string;
+  message: string;
+}
+
+export interface LanSelfInfo {
+  peerId: string;
+  name: string;
+  role: LanParticipantRole;
+  color?: PieceColor;
+}
+
+interface LanSessionContextValue {
+  lobbyState: LobbyConnectionState;
+  lobbyRooms: LanRoomInfo[];
+  lobbyLoading: boolean;
+  nickname: string;
+  setNickname: (name: string) => void;
+  roomSnapshot: LanRoomSnapshot | null;
+  selfInfo: LanSelfInfo | null;
+  duplicateConflict: DuplicateNicknameConflict | null;
+  clearDuplicateConflict: () => void;
+  ensureLobbyStarted: () => void;
+  refreshLobby: () => void;
+  createRoom: (config: LanRoomConfig, nameOverride?: string) => void;
+  joinRoom: (roomId: string, role: LanParticipantRole, nameOverride?: string) => void;
+  leaveRoom: () => void;
+  tryMove: (from: string, to: string, promotion?: PieceType) => boolean;
+  resign: () => void;
+  resetGame: () => void;
+  offerDraw: () => void;
+  respondDraw: (accepted: boolean) => void;
+  sendChat: (text: string) => void;
+}
+
+const LanSessionContext = createContext<LanSessionContextValue | null>(null);
+
+export const LanSessionProvider: React.FC<{
+  onNotify: (text: string, type?: 'error' | 'success' | 'info') => void;
+  children: React.ReactNode;
+}> = ({ onNotify, children }) => {
+  const lobbyRef = useRef<FlintLanLobby | null>(null);
+  const hostRef = useRef<FlintLanRoomHost | null>(null);
+  const clientRef = useRef<FlintLanRoomClient | null>(null);
+  const notifyRef = useRef(onNotify);
+  notifyRef.current = onNotify;
+
+  const [lobbyState, setLobbyState] = useState<LobbyConnectionState>('connecting');
+  const [lobbyRooms, setLobbyRooms] = useState<LanRoomInfo[]>([]);
+  const [lobbyLoading, setLobbyLoading] = useState<boolean>(true);
+  const loadingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [nickname, setNicknameState] = useState<string>(() => loadSavedNickname());
+  const [roomSnapshot, setRoomSnapshot] = useState<LanRoomSnapshot | null>(null);
+  const [selfInfo, setSelfInfo] = useState<LanSelfInfo | null>(null);
+  const [duplicateConflict, setDuplicateConflict] = useState<DuplicateNicknameConflict | null>(null);
+
+  const clearLoadingTimeout = useCallback(() => {
+    if (loadingTimeoutRef.current) {
+      clearTimeout(loadingTimeoutRef.current);
+      loadingTimeoutRef.current = null;
+    }
+  }, []);
+
+  const markLobbyLoading = useCallback(() => {
+    setLobbyLoading(true);
+    clearLoadingTimeout();
+    loadingTimeoutRef.current = setTimeout(() => {
+      loadingTimeoutRef.current = null;
+      setLobbyLoading(false);
+    }, 5000);
+  }, [clearLoadingTimeout]);
+
+  const markLobbyLoaded = useCallback(() => {
+    clearLoadingTimeout();
+    setLobbyLoading(false);
+  }, [clearLoadingTimeout]);
+
+  const setNickname = useCallback((name: string) => {
+    const trimmed = name.slice(0, 18);
+    setNicknameState(trimmed);
+    saveNickname(trimmed);
+  }, []);
+
+  const clearDuplicateConflict = useCallback(() => {
+    setDuplicateConflict(null);
+  }, []);
+
+  const leaveRoom = useCallback(() => {
+    if (hostRef.current) {
+      hostRef.current.destroy();
+      hostRef.current = null;
+    }
+    if (clientRef.current) {
+      clientRef.current.destroy();
+      clientRef.current = null;
+    }
+    setRoomSnapshot(null);
+    setSelfInfo(null);
+  }, []);
+
+  const ensureLobbyStarted = useCallback(() => {
+    if (lobbyRef.current) return;
+    markLobbyLoading();
+    const lobby = new FlintLanLobby({
+      onRoomsChange: setLobbyRooms,
+      onStateChange: setLobbyState,
+      onRoomsLoaded: markLobbyLoaded,
+    });
+    lobbyRef.current = lobby;
+    lobby.start();
+  }, [markLobbyLoading, markLobbyLoaded]);
+
+  // Only destroy PeerJS connections when the browser tab is truly unloaded/closed
+  useEffect(() => {
+    const handleUnload = () => {
+      clearLoadingTimeout();
+      hostRef.current?.destroy();
+      hostRef.current = null;
+      clientRef.current?.destroy();
+      clientRef.current = null;
+      lobbyRef.current?.destroy();
+      lobbyRef.current = null;
+    };
+    window.addEventListener('beforeunload', handleUnload);
+    window.addEventListener('pagehide', handleUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleUnload);
+      window.removeEventListener('pagehide', handleUnload);
+      handleUnload();
+    };
+  }, [clearLoadingTimeout]);
+
+  const refreshLobby = useCallback(() => {
+    markLobbyLoading();
+    if (!lobbyRef.current) {
+      ensureLobbyStarted();
+      return;
+    }
+    lobbyRef.current.refresh();
+  }, [ensureLobbyStarted, markLobbyLoading]);
+
+  const handleRoomSnapshot = useCallback(
+    (snapshot: LanRoomSnapshot, isNewMove: boolean, lastMove?: LanMoveRecord) => {
+      setRoomSnapshot(snapshot);
+      if (isNewMove && lastMove) {
+        playMoveFeedback({
+          isCheckmate: lastMove.isCheckmate,
+          isGameOver: lastMove.isGameOver,
+          isCapture: Boolean(lastMove.captured),
+          isCheck: lastMove.isCheck,
+        });
+      }
+    },
+    []
+  );
+
+  const handleChatMessage = useCallback((message: LanChatMessage) => {
+    setRoomSnapshot((prev) => {
+      if (!prev) return prev;
+      if (prev.chat.some((m) => m.id === message.id)) return prev;
+      return {
+        ...prev,
+        chat: [...prev.chat.slice(-149), message],
+      };
+    });
+  }, []);
+
+  const createRoom = useCallback(
+    (config: LanRoomConfig, nameOverride?: string) => {
+      const cleanName = (nameOverride ?? nickname).trim().slice(0, 18);
+      if (!cleanName) {
+        notifyRef.current('请先设置昵称后再创建房间', 'info');
+        return;
+      }
+      ensureLobbyStarted();
+      const lobby = lobbyRef.current;
+      if (!lobby) return;
+      setNickname(cleanName);
+      setDuplicateConflict(null);
+      leaveRoom();
+
+      const host = new FlintLanRoomHost(
+        cleanName,
+        lobby,
+        {
+          onSnapshot: handleRoomSnapshot,
+          onChatMessage: handleChatMessage,
+          onSelfInfo: setSelfInfo,
+          onError: (msg) => {
+            notifyRef.current(msg, 'error');
+            leaveRoom();
+          },
+          onRoomClosed: () => {
+            notifyRef.current('房间已关闭', 'info');
+            leaveRoom();
+          },
+        },
+        lobby.getRooms().map((r) => r.roomId),
+        config
+      );
+      hostRef.current = host;
+      host.start();
+      notifyRef.current(`已创建房间 ${host.roomId}`, 'success');
+    },
+    [ensureLobbyStarted, nickname, setNickname, leaveRoom, handleRoomSnapshot, handleChatMessage]
+  );
+
+  const joinRoom = useCallback(
+    (roomId: string, role: LanParticipantRole, nameOverride?: string) => {
+      const code = roomId.trim();
+      if (!isValidRoomCode(code)) {
+        notifyRef.current('请输入 4 位数字房间号', 'error');
+        return;
+      }
+      const cleanName = (nameOverride ?? nickname).trim().slice(0, 18);
+      if (!cleanName) {
+        notifyRef.current('请先设置昵称后再进入房间', 'info');
+        return;
+      }
+      setNickname(cleanName);
+      setDuplicateConflict(null);
+      leaveRoom();
+
+      const client = new FlintLanRoomClient(code, cleanName, role, {
+        onSnapshot: handleRoomSnapshot,
+        onChatMessage: handleChatMessage,
+        onSelfInfo: setSelfInfo,
+        onError: (msg, errCode) => {
+          leaveRoom();
+          if (errCode === 'duplicate-nickname') {
+            setDuplicateConflict({
+              roomId: code,
+              role,
+              attemptedName: cleanName,
+              message: msg,
+            });
+          } else {
+            notifyRef.current(msg, 'error');
+          }
+        },
+        onRoomClosed: () => {
+          notifyRef.current('房主已离开，房间已关闭', 'info');
+          leaveRoom();
+        },
+      });
+      clientRef.current = client;
+      client.start();
+    },
+    [nickname, setNickname, leaveRoom, handleRoomSnapshot, handleChatMessage]
+  );
+
+  const tryMove = useCallback(
+    (from: string, to: string, promotion?: PieceType): boolean => {
+      if (!roomSnapshot || !selfInfo || selfInfo.role !== 'player' || !selfInfo.color) {
+        return false;
+      }
+      if (roomSnapshot.resultText) return false;
+      const turn = (roomSnapshot.fen.split(' ')[1] as PieceColor) || 'w';
+      if (turn !== selfInfo.color) return false;
+
+      if (hostRef.current) {
+        return hostRef.current.tryLocalMove(from, to, promotion);
+      }
+      if (clientRef.current) {
+        const test = new Chess(roomSnapshot.fen);
+        try {
+          const ok = test.move({ from, to, promotion: promotion || 'q' });
+          if (!ok) return false;
+          clientRef.current.tryMove(from, to, promotion);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    },
+    [roomSnapshot, selfInfo]
+  );
+
+  const resign = useCallback(() => {
+    if (hostRef.current) hostRef.current.resignLocal();
+    else clientRef.current?.resign();
+  }, []);
+
+  const resetGame = useCallback(() => {
+    if (hostRef.current) hostRef.current.resetLocal();
+    else clientRef.current?.reset();
+  }, []);
+
+  const offerDraw = useCallback(() => {
+    if (hostRef.current) hostRef.current.offerDrawLocal();
+    else clientRef.current?.offerDraw();
+  }, []);
+
+  const respondDraw = useCallback((accepted: boolean) => {
+    if (hostRef.current) hostRef.current.respondDrawLocal(accepted);
+    else clientRef.current?.respondDraw(accepted);
+  }, []);
+
+  const sendChat = useCallback((text: string) => {
+    if (hostRef.current) hostRef.current.sendChatLocal(text);
+    else clientRef.current?.sendChat(text);
+  }, []);
+
+  return (
+    <LanSessionContext.Provider
+      value={{
+        lobbyState,
+        lobbyRooms,
+        lobbyLoading,
+        nickname,
+        setNickname,
+        roomSnapshot,
+        selfInfo,
+        duplicateConflict,
+        clearDuplicateConflict,
+        ensureLobbyStarted,
+        refreshLobby,
+        createRoom,
+        joinRoom,
+        leaveRoom,
+        tryMove,
+        resign,
+        resetGame,
+        offerDraw,
+        respondDraw,
+        sendChat,
+      }}
+    >
+      {children}
+    </LanSessionContext.Provider>
+  );
+};
+
+export function useLanSession(): LanSessionContextValue {
+  const ctx = useContext(LanSessionContext);
+  if (!ctx) {
+    throw new Error('useLanSession must be used within LanSessionProvider');
+  }
+  return ctx;
+}

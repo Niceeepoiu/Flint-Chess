@@ -51,27 +51,59 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
   onOpenMobile,
   onCloseMobile,
 }) => {
+  const navRef = useRef<HTMLElement | null>(null);
   const itemRefs = useRef<Partial<Record<AppPage, HTMLButtonElement | null>>>({});
   const [indicator, setIndicator] = useState<{ y: number; visible: boolean }>({
     y: 0,
     visible: false,
   });
 
+  // Measure strictly relative to the shared <nav> container so ControlTip's position:relative never skews offsetTop
   const syncIndicator = useCallback(() => {
+    const navEl = navRef.current;
     const activeEl = itemRefs.current[activePage];
-    if (!activeEl) {
+    if (!navEl || !activeEl) {
       setIndicator((prev) => (prev.visible ? { ...prev, visible: false } : prev));
       return;
     }
-    const y = Math.round(activeEl.offsetTop + (activeEl.offsetHeight - INDICATOR_HEIGHT) / 2);
-    setIndicator({ y, visible: true });
+    const navRect = navEl.getBoundingClientRect();
+    const btnRect = activeEl.getBoundingClientRect();
+    const y = Math.round(
+      btnRect.top - navRect.top + navEl.scrollTop + (btnRect.height - INDICATOR_HEIGHT) / 2
+    );
+    setIndicator((prev) => (prev.y === y && prev.visible ? prev : { y, visible: true }));
   }, [activePage]);
 
   useLayoutEffect(() => {
     syncIndicator();
+
+    const rafId = window.requestAnimationFrame(syncIndicator);
+    let fontsCancelled = false;
+    if (document.fonts && typeof document.fonts.ready?.then === 'function') {
+      document.fonts.ready
+        .then(() => {
+          if (!fontsCancelled) syncIndicator();
+        })
+        .catch(() => {});
+    }
+
+    const navEl = navRef.current;
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && navEl) {
+      observer = new ResizeObserver(syncIndicator);
+      observer.observe(navEl);
+      const activeEl = itemRefs.current[activePage];
+      if (activeEl) observer.observe(activeEl);
+    }
+
     window.addEventListener('resize', syncIndicator);
-    return () => window.removeEventListener('resize', syncIndicator);
-  }, [syncIndicator, collapsed]);
+    return () => {
+      fontsCancelled = true;
+      window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+      window.removeEventListener('resize', syncIndicator);
+    };
+  }, [syncIndicator, activePage, collapsed, mobileOpen]);
 
   const handleNavClick = (page: AppPage) => {
     onSelectPage(page);
@@ -152,10 +184,10 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           </button>
         </div>
 
-        <nav className="app-nav">
-          {/* Fluent Design independent sliding active indicator */}
+        <nav ref={navRef} className="app-nav">
+          {/* Fluent Design independent sliding active indicator (same positioning parent as buttons) */}
           <span
-            className="app-nav-indicator"
+            className="nav-indicator app-nav-indicator"
             data-testid="nav-sliding-indicator"
             aria-hidden="true"
             style={{

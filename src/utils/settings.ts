@@ -1,12 +1,51 @@
-import type { AccentColorId, BoardThemeId, UserSettings } from '../types/chess';
+import type {
+  AccentColorId,
+  BoardThemeId,
+  MoveInputMode,
+  PieceStyleId,
+  UserSettings,
+} from '../types/chess';
 
 const STORAGE_KEY = 'flint_chess_settings_v1';
 
 export const DEFAULT_SETTINGS: UserSettings = {
   theme: 'light',
   boardTheme: 'lichess-brown',
+  pieceStyle: 'cburnett',
   accentColor: 'olive',
   showEngineArrows: true,
+  moveInputMode: 'both',
+};
+
+export interface MoveInputModeOption {
+  id: MoveInputMode;
+  name: string;
+}
+
+export const MOVE_INPUT_MODES: Record<MoveInputMode, MoveInputModeOption> = {
+  click: { id: 'click', name: '点击走子' },
+  drag: { id: 'drag', name: '拖动走子' },
+  both: { id: 'both', name: '两者均可' },
+};
+
+export interface PieceStyleOption {
+  id: PieceStyleId;
+  name: string;
+}
+
+export const PIECE_STYLES: Record<PieceStyleId, PieceStyleOption> = {
+  cburnett: {
+    id: 'cburnett',
+    name: 'Cburnett',
+  },
+  merida: {
+    id: 'merida',
+    name: 'Merida',
+  },
+  alpha: {
+    id: 'alpha',
+    name: 'Alpha',
+  },
 };
 
 export interface BoardThemePalette {
@@ -104,6 +143,10 @@ export function loadUserSettings(): UserSettings {
         parsed.boardTheme && parsed.boardTheme in BOARD_THEMES
           ? parsed.boardTheme
           : DEFAULT_SETTINGS.boardTheme,
+      pieceStyle:
+        parsed.pieceStyle && parsed.pieceStyle in PIECE_STYLES
+          ? parsed.pieceStyle
+          : DEFAULT_SETTINGS.pieceStyle,
       accentColor:
         parsed.accentColor && parsed.accentColor in ACCENT_COLORS
           ? parsed.accentColor
@@ -112,6 +155,10 @@ export function loadUserSettings(): UserSettings {
         typeof parsed.showEngineArrows === 'boolean'
           ? parsed.showEngineArrows
           : DEFAULT_SETTINGS.showEngineArrows,
+      moveInputMode:
+        parsed.moveInputMode && parsed.moveInputMode in MOVE_INPUT_MODES
+          ? parsed.moveInputMode
+          : DEFAULT_SETTINGS.moveInputMode,
     };
   } catch {
     return DEFAULT_SETTINGS;
