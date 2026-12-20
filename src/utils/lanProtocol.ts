@@ -327,7 +327,57 @@ export type RoomWireMessage =
   | { type: 'room:notice'; text: string; level?: 'info' | 'error' | 'success' }
   | { type: 'room:ready'; peerId: string; ready: boolean }
   | { type: 'room:theme'; peerId: string; boardTheme?: BoardThemeId; pieceStyle?: PieceStyleId }
-  | { type: 'room:update-config'; peerId: string; config: LanRoomConfig };
+  | { type: 'room:update-config'; peerId: string; config: LanRoomConfig }
+  | { type: 'room:leave'; peerId: string }
+  | { type: 'room:host-leaving' };
+
+export function resolveAbandonmentResult(leaverColor: PieceColor): {
+  resultCode: '1-0' | '0-1';
+  resultReason: EndgameReason;
+  resultText: string;
+} {
+  if (leaverColor === 'w') {
+    return {
+      resultCode: '0-1',
+      resultReason: 'abandonment',
+      resultText: '白方离开/断网，黑方获胜',
+    };
+  }
+  return {
+    resultCode: '1-0',
+    resultReason: 'abandonment',
+    resultText: '黑方离开/断网，白方获胜',
+  };
+}
+
+/**
+ * Transitions an in-progress room snapshot into an ended abandonment state
+ * when the specified seated player leaves, closes their tab, or disconnects.
+ */
+export function applyAbandonmentToSnapshot(
+  snapshot: LanRoomSnapshot,
+  leaverColor: PieceColor
+): LanRoomSnapshot {
+  if (snapshot.gamePhase !== 'playing' || snapshot.resultText) {
+    return snapshot;
+  }
+  const outcome = resolveAbandonmentResult(leaverColor);
+  return {
+    ...snapshot,
+    status: 'waiting',
+    gamePhase: 'ended',
+    resultCode: outcome.resultCode,
+    resultReason: outcome.resultReason,
+    resultText: outcome.resultText,
+    drawOffer: null,
+    takebackOffer: null,
+    clock: {
+      ...snapshot.clock,
+      activeColor: null,
+      lastTickAt: null,
+    },
+  };
+}
 
 export function getRoomPeerId(roomId: string): string {
   return `${LAN_ROOM_PEER_PREFIX}${roomId.trim()}`;

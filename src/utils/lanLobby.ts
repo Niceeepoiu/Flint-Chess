@@ -15,6 +15,7 @@ import {
   hasDuplicateNickname,
   normalizeNickname,
   pruneStaleRooms,
+  resolveAbandonmentResult,
   sortLobbyRooms,
   upsertLobbyRoom,
   type LanChatMessage,
@@ -342,7 +343,71 @@ export interface RoomSessionCallbacks {
   onSelfInfo: (info: { peerId: string; name: string; role: LanParticipantRole; color?: PieceColor }) => void;
   onError: (message: string, code?: LanRoomErrorCode) => void;
   onNotice?: (text: string, level?: 'info' | 'error' | 'success') => void;
+  onHostDisconnected?: () => void;
   onRoomClosed: () => void;
+}
+
+const ICE_DISCONNECT_GRACE_MS = 1200;
+
+/**
+ * Watches the underlying WebRTC RTCPeerConnection state so tab closes, browser exits,
+ * or dropped networks trigger disconnection immediately without waiting for PeerJS close timeouts.
+ */
+function attachPeerDisconnectWatch(
+  conn: DataConnection,
+  onDisconnect: () => void,
+  graceMs: number = ICE_DISCONNECT_GRACE_MS
+): () => void {
+  const pc = (conn as DataConnection & { peerConnection?: RTCPeerConnection }).peerConnection;
+  if (!pc || typeof pc.addEventListener !== 'function') {
+    return () => {};
+  }
+
+  let fired = false;
+  let graceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearGrace = () => {
+    if (graceTimer) {
+      clearTimeout(graceTimer);
+      graceTimer = null;
+    }
+  };
+
+  const trigger = () => {
+    if (fired) return;
+    fired = true;
+    clearGrace();
+    onDisconnect();
+  };
+
+  const evaluateState = (state: string | undefined) => {
+    if (!state || fired) return;
+    if (state === 'failed' || state === 'closed') {
+      trigger();
+    } else if (state === 'disconnected') {
+      if (!graceTimer) {
+        graceTimer = setTimeout(() => {
+          graceTimer = null;
+          trigger();
+        }, graceMs);
+      }
+    } else if (state === 'connected' || state === 'completed') {
+      clearGrace();
+    }
+  };
+
+  const onIceChange = () => evaluateState(pc.iceConnectionState);
+  const onConnChange = () => evaluateState(pc.connectionState);
+
+  pc.addEventListener('iceconnectionstatechange', onIceChange);
+  pc.addEventListener('connectionstatechange', onConnChange);
+
+  return () => {
+    fired = true;
+    clearGrace();
+    pc.removeEventListener('iceconnectionstatechange', onIceChange);
+    pc.removeEventListener('connectionstatechange', onConnChange);
+  };
 }
 
 /**
@@ -376,7 +441,9 @@ export class FlintLanRoomHost {
   private resultCode: '1-0' | '0-1' | '1/2-1/2' | '*' = '*';
   private resultReason: EndgameReason | null = null;
   private connections = new Map<string, DataConnection>();
+  private connWatchers = new Map<string, () => void>();
   private members = new Map<string, LanMember>();
+  private lastPlayerNames: { w?: string; b?: string } = {};
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private clockTimer: ReturnType<typeof setInterval> | null = null;
   private destroyed = false;
@@ -416,6 +483,7 @@ export class FlintLanRoomHost {
     this.peer.on('open', (id) => {
       if (this.destroyed) return;
       this.selfPeerId = id;
+      this.lastPlayerNames.w = this.hostName;
       this.members.set(id, {
         peerId: id,
         name: this.hostName,
@@ -439,6 +507,10 @@ export class FlintLanRoomHost {
 
     this.peer.on('connection', (conn) => {
       let boundPeerId: string | null = null;
+      const detachIce = attachPeerDisconnectWatch(conn, () => {
+        if (this.destroyed || !boundPeerId) return;
+        this.removeParticipant(boundPeerId);
+      });
 
       conn.on('data', (raw) => {
         const msg = raw as RoomWireMessage;
@@ -455,6 +527,9 @@ export class FlintLanRoomHost {
           );
           if (result) {
             boundPeerId = result;
+            const prevWatcher = this.connWatchers.get(result);
+            if (prevWatcher) prevWatcher();
+            this.connWatchers.set(result, detachIce);
           }
         } else if (msg.type === 'room:try-move') {
           this.handleMoveAttempt(msg.peerId, msg.from, msg.to, msg.promotion);
@@ -480,16 +555,20 @@ export class FlintLanRoomHost {
           if (msg.peerId === this.selfPeerId) {
             this.updateConfigLocal(msg.config);
           }
+        } else if (msg.type === 'room:leave') {
+          this.removeParticipant(msg.peerId);
         }
       });
 
       conn.on('close', () => {
+        detachIce();
         if (boundPeerId) {
           this.removeParticipant(boundPeerId);
         }
       });
 
       conn.on('error', () => {
+        detachIce();
         if (boundPeerId) {
           this.removeParticipant(boundPeerId);
         }
@@ -587,8 +666,13 @@ export class FlintLanRoomHost {
       clearInterval(this.clockTimer);
       this.clockTimer = null;
     }
+    for (const detach of this.connWatchers.values()) {
+      detach();
+    }
+    this.connWatchers.clear();
     this.lobby.removeRoom(this.roomId);
     for (const conn of this.connections.values()) {
+      this.send(conn, { type: 'room:host-leaving' });
       try {
         conn.close();
       } catch {
@@ -637,8 +721,8 @@ export class FlintLanRoomHost {
       gamePhase: this.gamePhase,
       ready: { ...this.ready },
       config: this.config,
-      whiteName: white?.name ?? '等待加入',
-      blackName: black?.name ?? '等待加入',
+      whiteName: white?.name ?? (this.gamePhase === 'ended' && this.lastPlayerNames.w ? this.lastPlayerNames.w : '等待加入'),
+      blackName: black?.name ?? (this.gamePhase === 'ended' && this.lastPlayerNames.b ? this.lastPlayerNames.b : '等待加入'),
       whitePeerId: white?.peerId ?? null,
       blackPeerId: black?.peerId ?? null,
       whiteBoardTheme: white?.boardTheme,
@@ -868,6 +952,9 @@ export class FlintLanRoomHost {
       return null;
     }
 
+    if (role === 'player' && color) {
+      this.lastPlayerNames[color] = finalName;
+    }
     this.members.set(peerId, { peerId, name: finalName, role, color, boardTheme, pieceStyle });
     this.connections.set(peerId, conn);
 
@@ -886,25 +973,53 @@ export class FlintLanRoomHost {
   }
 
   private removeParticipant(peerId: string): void {
+    if (this.destroyed) return;
+    const detach = this.connWatchers.get(peerId);
+    if (detach) {
+      this.connWatchers.delete(peerId);
+      detach();
+    }
     this.connections.delete(peerId);
     const removed = this.members.get(peerId);
-    if (this.members.delete(peerId)) {
-      if (removed?.role === 'player' && removed.color) {
-        if (removed.color === 'w') this.ready = { ...this.ready, white: false };
-        else this.ready = { ...this.ready, black: false };
-        if (this.gamePhase === 'playing' && this.moves.length === 0 && !this.resultText) {
-          this.gamePhase = 'waiting';
-          this.clock = createInitialClock(this.config);
+    if (!this.members.delete(peerId)) return;
+
+    let abandonedDuringGame = false;
+    if (removed?.role === 'player' && removed.color) {
+      this.lastPlayerNames[removed.color] = removed.name;
+      if (removed.color === 'w') this.ready = { ...this.ready, white: false };
+      else this.ready = { ...this.ready, black: false };
+
+      if (this.gamePhase === 'playing' && !this.resultText) {
+        const outcome = resolveAbandonmentResult(removed.color);
+        this.gamePhase = 'ended';
+        this.resultCode = outcome.resultCode;
+        this.resultReason = outcome.resultReason;
+        this.resultText = outcome.resultText;
+        this.clock.activeColor = null;
+        this.clock.lastTickAt = null;
+        this.drawOffer = null;
+        this.takebackOffer = null;
+        abandonedDuringGame = true;
+      }
+    }
+    if (this.drawOffer?.fromPeerId === peerId) {
+      this.drawOffer = null;
+    }
+    if (this.takebackOffer?.fromPeerId === peerId) {
+      this.takebackOffer = null;
+    }
+    this.broadcastState(false);
+    this.publishHeartbeat();
+    if (abandonedDuringGame) {
+      const winnerPlayer = this.getExistingPlayers()[0];
+      if (winnerPlayer) {
+        this.sendNotice(winnerPlayer.peerId, '对方已离开或断开连接，你已获胜', 'info');
+      }
+      for (const [pid, m] of this.members.entries()) {
+        if (m.role === 'spectator') {
+          this.sendNotice(pid, '有棋手离开或断开连接，对局结束', 'info');
         }
       }
-      if (this.drawOffer?.fromPeerId === peerId) {
-        this.drawOffer = null;
-      }
-      if (this.takebackOffer?.fromPeerId === peerId) {
-        this.takebackOffer = null;
-      }
-      this.broadcastState(false);
-      this.publishHeartbeat();
     }
   }
 
@@ -1159,6 +1274,11 @@ export class FlintLanRoomHost {
     this.resultText = null;
     this.resultCode = '*';
     this.resultReason = null;
+    const players = this.getExistingPlayers();
+    this.lastPlayerNames = {
+      w: players.find((p) => p.color === 'w')?.name,
+      b: players.find((p) => p.color === 'b')?.name,
+    };
     this.clock = createInitialClock(this.config);
     this.broadcastState(false);
     this.publishHeartbeat();
@@ -1178,6 +1298,9 @@ export class FlintLanRoomClient {
   private boardTheme?: BoardThemeId;
   private pieceStyle?: PieceStyleId;
   private callbacks: RoomSessionCallbacks;
+  private detachIce: (() => void) | null = null;
+  private joined = false;
+  private disconnectNotified = false;
   private destroyed = false;
 
   constructor(
@@ -1211,6 +1334,26 @@ export class FlintLanRoomClient {
       const conn = this.peer.connect(getRoomPeerId(this.roomId), { reliable: true });
       this.conn = conn;
 
+      const notifyHostDisconnected = () => {
+        if (this.destroyed || this.disconnectNotified) return;
+        this.disconnectNotified = true;
+        if (this.detachIce) {
+          this.detachIce();
+          this.detachIce = null;
+        }
+        if (this.callbacks.onHostDisconnected) {
+          this.callbacks.onHostDisconnected();
+        } else {
+          this.callbacks.onRoomClosed();
+        }
+      };
+
+      this.detachIce = attachPeerDisconnectWatch(conn, () => {
+        if (this.joined) {
+          notifyHostDisconnected();
+        }
+      });
+
       conn.on('open', () => {
         if (this.destroyed) return;
         this.send({
@@ -1227,6 +1370,7 @@ export class FlintLanRoomClient {
         const msg = raw as RoomWireMessage;
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'room:joined') {
+          this.joined = true;
           this.callbacks.onSelfInfo({
             peerId: msg.selfPeerId,
             name: msg.selfName,
@@ -1244,18 +1388,24 @@ export class FlintLanRoomClient {
           this.callbacks.onNotice?.(msg.text, msg.level);
         } else if (msg.type === 'room:error') {
           this.callbacks.onError(msg.message, msg.code);
+        } else if (msg.type === 'room:host-leaving') {
+          notifyHostDisconnected();
         }
       });
 
       conn.on('close', () => {
         if (!this.destroyed) {
-          this.callbacks.onRoomClosed();
+          notifyHostDisconnected();
         }
       });
 
       conn.on('error', () => {
         if (!this.destroyed) {
-          this.callbacks.onError('无法连接到该房间，请确认房间号是否正确', 'other');
+          if (this.joined) {
+            notifyHostDisconnected();
+          } else {
+            this.callbacks.onError('无法连接到该房间，请确认房间号是否正确', 'other');
+          }
         }
       });
     });
@@ -1314,7 +1464,14 @@ export class FlintLanRoomClient {
 
   public destroy(): void {
     this.destroyed = true;
+    if (this.detachIce) {
+      this.detachIce();
+      this.detachIce = null;
+    }
     if (this.conn) {
+      if (this.selfPeerId) {
+        this.send({ type: 'room:leave', peerId: this.selfPeerId });
+      }
       try {
         this.conn.close();
       } catch {

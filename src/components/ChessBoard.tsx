@@ -1185,7 +1185,7 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
                   key={`${classificationKey ?? lastMove?.to}-${classification}`}
                   data-testid="move-classification-badge"
                   title={`${classMeta?.zhLabel} (${classMeta?.label})`}
-                  className="absolute -top-[6%] -right-[6%] w-[39%] h-[39%] min-w-[23px] max-w-[34px] pointer-events-none"
+                  className="board-badge-slot"
                 >
                   <ClassificationBadge classification={classification} size="board" animated />
                 </div>
@@ -1195,7 +1195,7 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
                 <div
                   key={`${boardKey}-${square}-${endgameRole}-${endgameOutcome.reason}`}
                   data-testid="endgame-badge-wrapper"
-                  className="absolute -top-[6%] -right-[6%] w-[39%] h-[39%] min-w-[23px] max-w-[34px] pointer-events-none animate-endgame-unified"
+                  className="board-badge-slot animate-endgame-unified"
                 >
                   <EndgameKingBadge role={endgameRole} reason={endgameOutcome.reason} />
                 </div>

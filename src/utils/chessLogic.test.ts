@@ -31,6 +31,7 @@ import {
   ROOM_ICON_PIECES,
   ROOM_ICON_STYLES,
   TIME_CONTROL_CATEGORIES,
+  applyAbandonmentToSnapshot,
   buildPgnFromMoves,
   clampCustomTime,
   createInitialClock,
@@ -43,6 +44,7 @@ import {
   isValidRoomCode,
   normalizeNickname,
   pruneStaleRooms,
+  resolveAbandonmentResult,
   sortLobbyRooms,
   upsertLobbyRoom,
 } from './lanProtocol';
@@ -885,4 +887,60 @@ test('maps HTTP error responses to clear Chinese messages and rejects HTML SPA f
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('settles in-progress LAN games as abandonment immediately when a player disconnects', () => {
+  assert.deepEqual(resolveAbandonmentResult('w'), {
+    resultCode: '0-1',
+    resultReason: 'abandonment',
+    resultText: '白方离开/断网，黑方获胜',
+  });
+  assert.deepEqual(resolveAbandonmentResult('b'), {
+    resultCode: '1-0',
+    resultReason: 'abandonment',
+    resultText: '黑方离开/断网，白方获胜',
+  });
+
+  const playingSnap = {
+    roomId: '1234',
+    gameId: '1234-1',
+    hostPeerId: 'host',
+    fen: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
+    status: 'playing' as const,
+    gamePhase: 'playing' as const,
+    ready: { white: true, black: true },
+    config: DEFAULT_LAN_ROOM_CONFIG,
+    whiteName: '甲',
+    blackName: '乙',
+    whitePeerId: 'host',
+    blackPeerId: 'guest',
+    spectatorsCount: 0,
+    members: [],
+    moves: [],
+    chat: [],
+    drawOffer: { fromPeerId: 'guest', fromColor: 'b' as const, fromName: '乙' },
+    takebackOffer: { fromPeerId: 'host', fromColor: 'w' as const, fromName: '甲' },
+    lastMoveUndoUsed: false,
+    clock: { whiteMs: 120000, blackMs: 120000, activeColor: 'b' as const, lastTickAt: 1000, unlimited: false },
+    resultText: null,
+    resultCode: '*' as const,
+    resultReason: null,
+    startedAt: '2026.12.20',
+  };
+
+  const endedWhiteLeft = applyAbandonmentToSnapshot(playingSnap, 'w');
+  assert.equal(endedWhiteLeft.gamePhase, 'ended');
+  assert.equal(endedWhiteLeft.status, 'waiting');
+  assert.equal(endedWhiteLeft.resultCode, '0-1');
+  assert.equal(endedWhiteLeft.resultReason, 'abandonment');
+  assert.equal(endedWhiteLeft.resultText, '白方离开/断网，黑方获胜');
+  assert.equal(endedWhiteLeft.clock.activeColor, null);
+  assert.equal(endedWhiteLeft.clock.lastTickAt, null);
+  assert.equal(endedWhiteLeft.drawOffer, null);
+  assert.equal(endedWhiteLeft.takebackOffer, null);
+
+  // Already-ended or waiting snapshots remain untouched
+  assert.equal(applyAbandonmentToSnapshot(endedWhiteLeft, 'b'), endedWhiteLeft);
+  const waitingSnap = { ...playingSnap, gamePhase: 'waiting' as const, status: 'waiting' as const };
+  assert.equal(applyAbandonmentToSnapshot(waitingSnap, 'b'), waitingSnap);
 });

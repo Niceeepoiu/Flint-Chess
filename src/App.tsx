@@ -144,16 +144,43 @@ export default function App() {
     root.style.setProperty('--accent-primary-hover', accent.hover);
   }, [settings.theme, settings.accentColor]);
 
-  // Instant theme switch (no transition animation; initial frame stays synced via head script)
+  const themeSwitchRafRef = useRef<{ outer: number | null; inner: number | null }>({
+    outer: null,
+    inner: null,
+  });
+
+  useEffect(() => {
+    const rafs = themeSwitchRafRef.current;
+    return () => {
+      if (rafs.outer !== null) cancelAnimationFrame(rafs.outer);
+      if (rafs.inner !== null) cancelAnimationFrame(rafs.inner);
+    };
+  }, []);
+
+  // Instant theme color switch (zero color transition; .theme-icon keeps its independent morph animation)
   const handleToggleTheme = useCallback(() => {
     const root = document.documentElement;
+    const rafs = themeSwitchRafRef.current;
+    if (rafs.outer !== null) cancelAnimationFrame(rafs.outer);
+    if (rafs.inner !== null) cancelAnimationFrame(rafs.inner);
+
+    root.setAttribute('data-theme-switching', 'true');
     setSettings((prev) => {
       const nextTheme: UserSettings['theme'] = prev.theme === 'dark' ? 'light' : 'dark';
       const next = { ...prev, theme: nextTheme };
       root.dataset.theme = nextTheme;
       root.classList.toggle('dark', nextTheme === 'dark');
+      void root.offsetHeight;
       saveUserSettings(next);
       return next;
+    });
+
+    rafs.outer = requestAnimationFrame(() => {
+      rafs.outer = null;
+      rafs.inner = requestAnimationFrame(() => {
+        rafs.inner = null;
+        root.removeAttribute('data-theme-switching');
+      });
     });
   }, []);
 

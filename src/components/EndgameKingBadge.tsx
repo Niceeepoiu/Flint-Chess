@@ -54,7 +54,7 @@ export const EndgameKingBadge: React.FC<EndgameKingBadgeProps> = ({
         aria-label={title}
         title={title}
         data-testid="endgame-badge-winner"
-        className={`w-full h-full rounded-full flex items-center justify-center shadow-md ring-[2px] ring-white antialiased ${className}`}
+        className={`endgame-king-badge ${className}`}
         style={{ backgroundColor: '#d9920b' }}
       >
         <svg
@@ -76,7 +76,7 @@ export const EndgameKingBadge: React.FC<EndgameKingBadgeProps> = ({
         aria-label={title}
         title={title}
         data-testid="endgame-badge-draw"
-        className={`w-full h-full rounded-full flex items-center justify-center shadow-md ring-[2px] ring-white antialiased ${className}`}
+        className={`endgame-king-badge ${className}`}
         style={{ backgroundColor: '#64748b' }}
       >
         <svg
@@ -109,7 +109,7 @@ export const EndgameKingBadge: React.FC<EndgameKingBadgeProps> = ({
         aria-label={title}
         title={title}
         data-testid="endgame-badge-checkmate-loser"
-        className={`w-full h-full rounded-full flex items-center justify-center shadow-md ring-[2px] ring-white antialiased ${className}`}
+        className={`endgame-king-badge ${className}`}
         style={{ backgroundColor: '#c93330' }}
       >
         <svg
@@ -135,7 +135,7 @@ export const EndgameKingBadge: React.FC<EndgameKingBadgeProps> = ({
         aria-label={title}
         title={title}
         data-testid="endgame-badge-loser"
-        className={`w-full h-full rounded-full flex items-center justify-center shadow-md ring-[2px] ring-white antialiased ${className}`}
+        className={`endgame-king-badge ${className}`}
         style={{ backgroundColor: '#d97706' }}
       >
         <svg
@@ -162,7 +162,7 @@ export const EndgameKingBadge: React.FC<EndgameKingBadgeProps> = ({
         aria-label={title}
         title={title}
         data-testid="endgame-badge-loser"
-        className={`w-full h-full rounded-full flex items-center justify-center shadow-md ring-[2px] ring-white antialiased ${className}`}
+        className={`endgame-king-badge ${className}`}
         style={{ backgroundColor: '#991b1b' }}
       >
         <svg
@@ -188,7 +188,7 @@ export const EndgameKingBadge: React.FC<EndgameKingBadgeProps> = ({
       aria-label={title}
       title={title}
       data-testid="endgame-badge-loser"
-      className={`w-full h-full rounded-full flex items-center justify-center shadow-md ring-[2px] ring-white antialiased ${className}`}
+      className={`endgame-king-badge ${className}`}
       style={{ backgroundColor: '#52525b' }}
     >
       <svg

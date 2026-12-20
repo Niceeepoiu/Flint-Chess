@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { Chess } from 'chess.js';
 import type { BoardThemeId, PieceColor, PieceStyleId, PieceType } from '../types/chess';
 import {
+  applyAbandonmentToSnapshot,
   isValidRoomCode,
   type LanChatMessage,
   type LanMoveRecord,
@@ -116,6 +117,10 @@ export const LanSessionProvider: React.FC<{
   const [nickname, setNicknameState] = useState<string>(() => loadSavedNickname());
   const [roomSnapshot, setRoomSnapshot] = useState<LanRoomSnapshot | null>(null);
   const [selfInfo, setSelfInfo] = useState<LanSelfInfo | null>(null);
+  const roomSnapshotRef = useRef<LanRoomSnapshot | null>(null);
+  const selfInfoRef = useRef<LanSelfInfo | null>(null);
+  roomSnapshotRef.current = roomSnapshot;
+  selfInfoRef.current = selfInfo;
   const [duplicateConflict, setDuplicateConflict] = useState<DuplicateNicknameConflict | null>(null);
 
   const clearJoinTimeout = useCallback(() => {
@@ -402,6 +407,37 @@ export const LanSessionProvider: React.FC<{
           },
           onNotice: (text, level) => {
             notifyRef.current(text, level ?? 'info');
+          },
+          onHostDisconnected: () => {
+            const snap = roomSnapshotRef.current;
+            const self = selfInfoRef.current;
+            if (snap && snap.gamePhase === 'playing' && !snap.resultText) {
+              clearJoinTimeout();
+              if (clientRef.current) {
+                clientRef.current.destroy();
+                clientRef.current = null;
+              }
+              const endedSnap = applyAbandonmentToSnapshot(snap, 'w');
+              roomSnapshotRef.current = endedSnap;
+              setRoomSnapshot(endedSnap);
+              notifyRef.current(
+                self?.role === 'player'
+                  ? '对方已离开或断开连接，你已获胜'
+                  : '房主已离开或断开连接，对局结束',
+                'info'
+              );
+              return;
+            }
+            if (snap && snap.gamePhase === 'ended') {
+              if (clientRef.current) {
+                clientRef.current.destroy();
+                clientRef.current = null;
+              }
+              notifyRef.current('房主已离开，当前对局已保留供复盘', 'info');
+              return;
+            }
+            notifyRef.current('房主已离开，房间已关闭', 'info');
+            leaveRoom();
           },
           onRoomClosed: () => {
             notifyRef.current('房主已离开，房间已关闭', 'info');
