@@ -9,6 +9,7 @@ import {
   clampCustomTime,
   createInitialClock,
   generateRoomCode,
+  getDeterministicRoomIcon,
   getRoomPeerId,
   getTimeControlOption,
   hasDuplicateNickname,
@@ -28,6 +29,7 @@ import {
   type LanRoomErrorCode,
   type LanRoomInfo,
   type LanRoomSnapshot,
+  type LanTakebackOffer,
   type LobbyWireMessage,
   type RoomWireMessage,
 } from './lanProtocol';
@@ -339,6 +341,7 @@ export interface RoomSessionCallbacks {
   onChatMessage: (message: LanChatMessage) => void;
   onSelfInfo: (info: { peerId: string; name: string; role: LanParticipantRole; color?: PieceColor }) => void;
   onError: (message: string, code?: LanRoomErrorCode) => void;
+  onNotice?: (text: string, level?: 'info' | 'error' | 'success') => void;
   onRoomClosed: () => void;
 }
 
@@ -363,6 +366,9 @@ export class FlintLanRoomHost {
   private chat: LanChatMessage[] = [];
   private chatUid = 0;
   private drawOffer: LanDrawOffer | null = null;
+  private takebackOffer: LanTakebackOffer | null = null;
+  private lastMoveUndoUsed = false;
+  private prevClockSnapshot: LanClockState | null = null;
   private ready: LanReadyState = { white: false, black: false };
   private gamePhase: LanGamePhase = 'waiting';
   private clock: LanClockState;
@@ -390,7 +396,10 @@ export class FlintLanRoomHost {
     this.hostPieceStyle = hostPieceStyle;
     this.lobby = lobby;
     this.callbacks = callbacks;
-    this.config = { ...config };
+    this.config = {
+      ...config,
+      icon: config.icon ? { ...config.icon } : getDeterministicRoomIcon(this.roomId),
+    };
     this.clock = createInitialClock(this.config);
   }
 
@@ -459,6 +468,10 @@ export class FlintLanRoomHost {
           this.handleDrawOffer(msg.peerId);
         } else if (msg.type === 'room:draw-response') {
           this.handleDrawResponse(msg.peerId, msg.accepted);
+        } else if (msg.type === 'room:takeback-offer') {
+          this.handleTakebackOffer(msg.peerId);
+        } else if (msg.type === 'room:takeback-response') {
+          this.handleTakebackResponse(msg.peerId, msg.accepted);
         } else if (msg.type === 'room:ready') {
           this.handleReady(msg.peerId, msg.ready);
         } else if (msg.type === 'room:theme') {
@@ -517,6 +530,14 @@ export class FlintLanRoomHost {
     this.handleDrawResponse(this.selfPeerId, accepted);
   }
 
+  public offerTakebackLocal(): void {
+    this.handleTakebackOffer(this.selfPeerId);
+  }
+
+  public respondTakebackLocal(accepted: boolean): void {
+    this.handleTakebackResponse(this.selfPeerId, accepted);
+  }
+
   public setReadyLocal(ready: boolean): void {
     this.handleReady(this.selfPeerId, ready);
   }
@@ -531,17 +552,23 @@ export class FlintLanRoomHost {
 
   public updateConfigLocal(nextConfig: LanRoomConfig): boolean {
     if (this.gamePhase !== 'waiting' || this.moves.length > 0 || this.resultText) return false;
+    const baseIcon = nextConfig.icon
+      ? { ...nextConfig.icon }
+      : this.config.icon
+        ? { ...this.config.icon }
+        : getDeterministicRoomIcon(this.roomId);
     const sanitized: LanRoomConfig =
       nextConfig.timeControl === 'custom'
         ? (() => {
             const clamped = clampCustomTime(nextConfig);
             return {
               ...nextConfig,
+              icon: baseIcon,
               customMinutes: clamped.minutes,
               customIncrementSec: clamped.incrementSec,
             };
           })()
-        : { ...nextConfig };
+        : { ...nextConfig, icon: baseIcon };
     (this as { config: LanRoomConfig }).config = sanitized;
     this.ready = { white: false, black: false };
     this.clock = createInitialClock(sanitized);
@@ -623,6 +650,8 @@ export class FlintLanRoomHost {
       moves: this.moves,
       chat: visibleChat,
       drawOffer: this.drawOffer,
+      takebackOffer: this.takebackOffer,
+      lastMoveUndoUsed: this.lastMoveUndoUsed,
       clock: { ...this.clock },
       resultText: this.resultText,
       resultCode: this.resultCode,
@@ -650,6 +679,21 @@ export class FlintLanRoomHost {
       if (conn.open) conn.send(msg);
     } catch {
       // ignore
+    }
+  }
+
+  private sendNotice(
+    peerId: string,
+    text: string,
+    level: 'info' | 'error' | 'success' = 'info'
+  ): void {
+    if (peerId === this.selfPeerId) {
+      this.callbacks.onNotice?.(text, level);
+      return;
+    }
+    const conn = this.connections.get(peerId);
+    if (conn) {
+      this.send(conn, { type: 'room:notice', text, level });
     }
   }
 
@@ -856,6 +900,9 @@ export class FlintLanRoomHost {
       if (this.drawOffer?.fromPeerId === peerId) {
         this.drawOffer = null;
       }
+      if (this.takebackOffer?.fromPeerId === peerId) {
+        this.takebackOffer = null;
+      }
       this.broadcastState(false);
       this.publishHeartbeat();
     }
@@ -880,6 +927,9 @@ export class FlintLanRoomHost {
       const moveObj = this.chess.move({ from, to, promotion: promotion || 'q' });
       if (!moveObj) return false;
 
+      // Save clock snapshot before mutating so an accepted last-move takeback restores it cleanly
+      this.prevClockSnapshot = { ...this.clock };
+
       // Apply increment to mover & switch active clock to opponent
       if (!this.clock.unlimited) {
         const opt = getTimeControlOption(this.config.timeControl, this.config);
@@ -892,8 +942,10 @@ export class FlintLanRoomHost {
         this.clock.lastTickAt = Date.now();
       }
 
-      // Any move implicitly clears a pending draw offer from the opponent
+      // Any move clears pending draw/takeback offers and re-enables last-move undo
       this.drawOffer = null;
+      this.takebackOffer = null;
+      this.lastMoveUndoUsed = false;
 
       const isCheckmate = this.chess.isCheckmate();
       const isGameOver = this.chess.isGameOver();
@@ -951,6 +1003,7 @@ export class FlintLanRoomHost {
     this.resultCode = member.color === 'w' ? '0-1' : '1-0';
     this.resultReason = 'resignation';
     this.drawOffer = null;
+    this.takebackOffer = null;
     this.clock.activeColor = null;
     this.clock.lastTickAt = null;
     this.broadcastState(false);
@@ -978,6 +1031,7 @@ export class FlintLanRoomHost {
     if (!member || member.role !== 'player' || !member.color) return;
     if (this.drawOffer.fromPeerId === peerId) return;
 
+    const initiatorPeerId = this.drawOffer.fromPeerId;
     if (accepted) {
       this.gamePhase = 'ended';
       this.resultText = '双方协议和棋';
@@ -985,8 +1039,72 @@ export class FlintLanRoomHost {
       this.resultReason = 'draw';
       this.clock.activeColor = null;
       this.clock.lastTickAt = null;
+      this.takebackOffer = null;
+    } else {
+      this.sendNotice(initiatorPeerId, '对方已拒绝你的和棋请求', 'info');
     }
     this.drawOffer = null;
+    this.broadcastState(false);
+    this.publishHeartbeat();
+  }
+
+  private handleTakebackOffer(peerId: string): void {
+    if (this.gamePhase !== 'playing' || this.resultText) return;
+    if (this.moves.length === 0 || this.lastMoveUndoUsed) return;
+    const member = this.members.get(peerId);
+    if (!member || member.role !== 'player' || !member.color) return;
+    if (this.getExistingPlayers().length < 2) return;
+    if (this.takebackOffer?.fromPeerId === peerId) return;
+
+    this.takebackOffer = {
+      fromPeerId: peerId,
+      fromColor: member.color,
+      fromName: member.name,
+    };
+    this.broadcastState(false);
+  }
+
+  private handleTakebackResponse(peerId: string, accepted: boolean): void {
+    if (!this.takebackOffer || this.gamePhase !== 'playing' || this.resultText) return;
+    const member = this.members.get(peerId);
+    if (!member || member.role !== 'player' || !member.color) return;
+    if (this.takebackOffer.fromPeerId === peerId) return;
+
+    const initiatorPeerId = this.takebackOffer.fromPeerId;
+    this.takebackOffer = null;
+
+    if (!accepted) {
+      this.sendNotice(initiatorPeerId, '对方已拒绝你的悔棋请求', 'info');
+      this.broadcastState(false);
+      return;
+    }
+
+    if (this.moves.length === 0 || this.lastMoveUndoUsed) {
+      this.broadcastState(false);
+      return;
+    }
+
+    const undone = this.chess.undo();
+    if (undone) {
+      this.moves = this.moves.slice(0, -1);
+      if (this.prevClockSnapshot) {
+        this.clock = {
+          ...this.prevClockSnapshot,
+          activeColor: this.clock.unlimited ? null : this.chess.turn(),
+          lastTickAt: this.clock.unlimited ? null : Date.now(),
+        };
+      } else if (!this.clock.unlimited) {
+        this.clock = {
+          ...this.clock,
+          activeColor: this.chess.turn(),
+          lastTickAt: Date.now(),
+        };
+      }
+      this.prevClockSnapshot = null;
+      this.lastMoveUndoUsed = true;
+      this.drawOffer = null;
+    }
+
     this.broadcastState(false);
     this.publishHeartbeat();
   }
@@ -1033,6 +1151,9 @@ export class FlintLanRoomHost {
     this.startedAt = new Date().toISOString().slice(0, 10).replace(/-/g, '.');
     this.moves = [];
     this.drawOffer = null;
+    this.takebackOffer = null;
+    this.lastMoveUndoUsed = false;
+    this.prevClockSnapshot = null;
     this.ready = { white: false, black: false };
     this.gamePhase = 'waiting';
     this.resultText = null;
@@ -1119,6 +1240,8 @@ export class FlintLanRoomClient {
           this.callbacks.onSnapshot(msg.snapshot, true, msg.move);
         } else if (msg.type === 'room:chat-msg') {
           this.callbacks.onChatMessage(msg.message);
+        } else if (msg.type === 'room:notice') {
+          this.callbacks.onNotice?.(msg.text, msg.level);
         } else if (msg.type === 'room:error') {
           this.callbacks.onError(msg.message, msg.code);
         }
@@ -1165,6 +1288,14 @@ export class FlintLanRoomClient {
 
   public respondDraw(accepted: boolean): void {
     this.send({ type: 'room:draw-response', peerId: this.selfPeerId, accepted });
+  }
+
+  public offerTakeback(): void {
+    this.send({ type: 'room:takeback-offer', peerId: this.selfPeerId });
+  }
+
+  public respondTakeback(accepted: boolean): void {
+    this.send({ type: 'room:takeback-response', peerId: this.selfPeerId, accepted });
   }
 
   public setReady(ready: boolean): void {

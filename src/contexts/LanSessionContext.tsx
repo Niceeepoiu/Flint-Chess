@@ -80,6 +80,8 @@ interface LanSessionContextValue {
   resetGame: () => void;
   offerDraw: () => void;
   respondDraw: (accepted: boolean) => void;
+  offerTakeback: () => void;
+  respondTakeback: (accepted: boolean) => void;
   sendChat: (text: string) => void;
 }
 
@@ -262,6 +264,9 @@ export const LanSessionProvider: React.FC<{
             notifyRef.current(msg, 'error');
             leaveRoom();
           },
+          onNotice: (text, level) => {
+            notifyRef.current(text, level ?? 'info');
+          },
           onRoomClosed: () => {
             notifyRef.current('房间已关闭', 'info');
             leaveRoom();
@@ -327,6 +332,9 @@ export const LanSessionProvider: React.FC<{
             } else {
               notifyRef.current(msg, 'error');
             }
+          },
+          onNotice: (text, level) => {
+            notifyRef.current(text, level ?? 'info');
           },
           onRoomClosed: () => {
             notifyRef.current('房主已离开，房间已关闭', 'info');
@@ -416,6 +424,16 @@ export const LanSessionProvider: React.FC<{
     else clientRef.current?.respondDraw(accepted);
   }, []);
 
+  const offerTakeback = useCallback(() => {
+    if (hostRef.current) hostRef.current.offerTakebackLocal();
+    else clientRef.current?.offerTakeback();
+  }, []);
+
+  const respondTakeback = useCallback((accepted: boolean) => {
+    if (hostRef.current) hostRef.current.respondTakebackLocal(accepted);
+    else clientRef.current?.respondTakeback(accepted);
+  }, []);
+
   const sendChat = useCallback((text: string) => {
     if (hostRef.current) hostRef.current.sendChatLocal(text);
     else clientRef.current?.sendChat(text);
@@ -448,6 +466,8 @@ export const LanSessionProvider: React.FC<{
         resetGame,
         offerDraw,
         respondDraw,
+        offerTakeback,
+        respondTakeback,
         sendChat,
       }}
     >

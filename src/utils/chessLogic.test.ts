@@ -16,6 +16,7 @@ import {
   extractChessComArchiveYm,
   formatEvalScore,
   generateMoveExplanation,
+  getBotThinkDelayMs,
   parseChessComGames,
   parseLichessNdjson,
   parsePgnGame,
@@ -27,6 +28,8 @@ import { LICHESS_SOUND_URLS, SOUND_COOLDOWN_MS, SOUND_LEVELS, resolveMoveSoundTy
 import {
   DEFAULT_LAN_ROOM_CONFIG,
   LAN_LOBBY_PEER_ID,
+  ROOM_ICON_PIECES,
+  ROOM_ICON_STYLES,
   TIME_CONTROL_CATEGORIES,
   buildPgnFromMoves,
   clampCustomTime,
@@ -35,6 +38,7 @@ import {
   formatClockMs,
   formatTimeControlLabel,
   generateRoomCode,
+  getDeterministicRoomIcon,
   hasDuplicateNickname,
   isValidRoomCode,
   normalizeNickname,
@@ -690,6 +694,49 @@ test('formats time controls, clocks, filters chat visibility, and builds valid P
   assert.ok(customPgn.includes('[TimeControl "420+5"]'));
 });
 
+test('computes dynamic AI think delays strictly within difficulty and Elo tiers', () => {
+  assert.equal(getBotThinkDelayMs('easy', { rng: () => 0 }), 350);
+  assert.equal(getBotThinkDelayMs('easy', { rng: () => 1 }), 900);
+  assert.equal(getBotThinkDelayMs('medium', { rng: () => 0 }), 800);
+  assert.equal(getBotThinkDelayMs('medium', { rng: () => 1 }), 1800);
+  assert.equal(getBotThinkDelayMs('hard', { rng: () => 0 }), 1500);
+  assert.equal(getBotThinkDelayMs('hard', { rng: () => 1 }), 3200);
 
+  // Numeric Elo buckets
+  assert.equal(getBotThinkDelayMs(900, { rng: () => 0 }), 350);
+  assert.equal(getBotThinkDelayMs(1199, { rng: () => 1 }), 900);
+  assert.equal(getBotThinkDelayMs(1200, { rng: () => 0 }), 800);
+  assert.equal(getBotThinkDelayMs(1799, { rng: () => 1 }), 1800);
+  assert.equal(getBotThinkDelayMs(1800, { rng: () => 0 }), 1500);
+  assert.equal(getBotThinkDelayMs(2400, { rng: () => 1 }), 3200);
 
+  // Capture/check weight increases delay slightly while staying clamped within max
+  const quiet = getBotThinkDelayMs('medium', { rng: () => 0.4 });
+  const tactical = getBotThinkDelayMs('medium', { rng: () => 0.4, isCapture: true, isCheck: true });
+  assert.ok(tactical > quiet);
+  assert.ok(tactical <= 1800);
+  assert.equal(getBotThinkDelayMs('hard', { rng: () => 0.99, isCapture: true, isCheck: true }), 3200);
+});
 
+test('generates deterministic, valid, varied room piece icons from roomId', () => {
+  const first = getDeterministicRoomIcon('4821');
+  const again = getDeterministicRoomIcon('4821');
+  assert.deepEqual(first, again);
+  assert.ok(ROOM_ICON_PIECES.includes(first.piece));
+  assert.ok(first.color === 'w' || first.color === 'b');
+  assert.ok(ROOM_ICON_STYLES.includes(first.style));
+
+  // Across many room IDs, icons should exhibit variety across pieces, colors, and styles
+  const pieces = new Set<string>();
+  const colors = new Set<string>();
+  const styles = new Set<string>();
+  for (let i = 1000; i < 1120; i++) {
+    const ic = getDeterministicRoomIcon(String(i));
+    pieces.add(ic.piece);
+    colors.add(ic.color);
+    styles.add(ic.style);
+  }
+  assert.ok(pieces.size >= 4);
+  assert.equal(colors.size, 2);
+  assert.equal(styles.size, 3);
+});

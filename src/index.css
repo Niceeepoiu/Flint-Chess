@@ -1863,6 +1863,10 @@
   grid-template-columns: 1fr;
 }
 
+.lan-btn-span-2 {
+  grid-column: span 2;
+}
+
 .lan-btn-review {
   width: 100%;
   background-color: var(--accent-green);
@@ -2289,7 +2293,7 @@
   flex-shrink: 0;
 }
 
-/* ====== Mini Board Theme Previews & Opponent Opening Theme ====== */
+/* ====== Deterministic / Customizable Room Piece Icon ====== */
 .lan-room-host-row {
   display: flex;
   align-items: center;
@@ -2297,22 +2301,119 @@
   min-width: 0;
 }
 
-.lan-mini-board {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  grid-template-rows: repeat(4, 1fr);
-  width: 32px;
-  height: 32px;
-  border-radius: 4px;
-  overflow: hidden;
-  border: 1px solid rgba(0, 0, 0, 0.14);
+.lan-room-icon-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 3px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-app);
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.lan-room-icon-badge > svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.lan-room-icon-badge.is-header {
+  width: 26px;
+  height: 26px;
+  padding: 2px;
+  border-radius: 6px;
+}
+
+.lan-room-icon-badge.is-preview {
+  width: 50px;
+  height: 50px;
+  padding: 5px;
+  border-radius: 9px;
+}
+
+/* ====== Room Icon Picker (in Create / Edit Room Settings Modal) ====== */
+.lan-icon-picker {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-app);
+}
+
+.lan-icon-picker-preview-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
   flex-shrink: 0;
 }
 
-.lan-mini-board.is-compact {
-  width: 22px;
+.lan-icon-picker-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.lan-icon-picker-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.lan-icon-picker-chip {
+  height: 26px;
+  min-width: 28px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-panel);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.lan-icon-picker-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.lan-icon-picker-chip.is-active {
+  background-color: var(--text-primary);
+  border-color: var(--text-primary);
+  color: var(--bg-panel);
+  font-weight: 600;
+}
+
+.lan-icon-rand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
   height: 22px;
-  border-radius: 3px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-panel);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.lan-icon-rand-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 /* ====== Opening Opponent Theme Sweep Overlay (Chess.com style) ====== */
@@ -2327,7 +2428,7 @@
   z-index: 30;
   clip-path: inset(0 0 100% 0);
   will-change: clip-path, opacity;
-  animation: opponentThemeReveal 1.3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: opponentThemeReveal 1.9s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .opponent-theme-sweep-grid {
@@ -2381,11 +2482,11 @@
     clip-path: inset(0 0 100% 0);
     opacity: 1;
   }
-  35% {
+  26% {
     clip-path: inset(0 0 50% 0);
     opacity: 1;
   }
-  60% {
+  56% {
     clip-path: inset(0 0 50% 0);
     opacity: 1;
   }

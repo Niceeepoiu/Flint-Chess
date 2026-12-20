@@ -995,3 +995,59 @@ export function resolveQueriedGameOutcome(
   return { playerColor, colorLabel, outcome: 'ongoing', outcomeLabel: '进行中' };
 }
 
+export type BotDifficultyLevel = 'easy' | 'medium' | 'hard';
+
+export interface BotDelayOptions {
+  isCapture?: boolean;
+  isCheck?: boolean;
+  moveCount?: number;
+  rng?: () => number;
+}
+
+/**
+ * Computes a natural human-like delay (ms) for AI moves based on bot difficulty or Elo.
+ * Supports optional capture/check weighting while strictly staying inside the tier range.
+ */
+export function getBotThinkDelayMs(
+  skillLevelOrElo: BotDifficultyLevel | number,
+  options: BotDelayOptions = {}
+): number {
+  let minMs: number;
+  let maxMs: number;
+
+  if (typeof skillLevelOrElo === 'number') {
+    if (skillLevelOrElo < 1200) {
+      minMs = 350;
+      maxMs = 900;
+    } else if (skillLevelOrElo < 1800) {
+      minMs = 800;
+      maxMs = 1800;
+    } else {
+      minMs = 1500;
+      maxMs = 3200;
+    }
+  } else if (skillLevelOrElo === 'easy') {
+    minMs = 350;
+    maxMs = 900;
+  } else if (skillLevelOrElo === 'hard') {
+    minMs = 1500;
+    maxMs = 3200;
+  } else {
+    minMs = 800;
+    maxMs = 1800;
+  }
+
+  const rng = options.rng ?? Math.random;
+  const rawRand = Number(rng());
+  const clampedRand = Number.isFinite(rawRand) ? Math.min(1, Math.max(0, rawRand)) : 0.5;
+
+  let delay = minMs + clampedRand * (maxMs - minMs);
+  const span = maxMs - minMs;
+  if (options.isCapture) delay += span * 0.08;
+  if (options.isCheck) delay += span * 0.08;
+  if (typeof options.moveCount === 'number' && options.moveCount >= 20) {
+    delay += span * 0.05;
+  }
+
+  return Math.round(Math.min(maxMs, Math.max(minMs, delay)));
+}

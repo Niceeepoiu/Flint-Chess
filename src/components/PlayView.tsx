@@ -20,7 +20,9 @@ import {
   RotateCcw,
   Send,
   Settings2,
+  Shuffle,
   Swords,
+  Undo2,
   Users,
   X,
 } from 'lucide-react';
@@ -43,12 +45,12 @@ import {
   computeMaterialFromFen,
   countLegalMoves,
   formatEvalScore,
+  getBotThinkDelayMs,
   isMaterialSacrifice,
   uciListToSan,
 } from '../utils/chessLogic';
 import { sharedStockfish } from '../utils/stockfishEngine';
 import { playMoveFeedback } from '../utils/sound';
-import { BOARD_THEMES } from '../utils/settings';
 import {
   CUSTOM_INCREMENT_MAX,
   CUSTOM_INCREMENT_MIN,
@@ -57,6 +59,8 @@ import {
   DEFAULT_CUSTOM_INCREMENT_SEC,
   DEFAULT_CUSTOM_MINUTES,
   DEFAULT_LAN_ROOM_CONFIG,
+  ROOM_ICON_PIECES,
+  ROOM_ICON_STYLES,
   TIME_CONTROLS,
   TIME_CONTROL_CATEGORIES,
   buildPgnFromMoves,
@@ -64,17 +68,19 @@ import {
   filterVisibleChatMessages,
   formatClockMs,
   formatTimeControlLabel,
+  getDeterministicRoomIcon,
   getTimeControlOption,
   type CustomTimeControl,
   type LanGamePhase,
   type LanParticipantRole,
   type LanRoomConfig,
+  type LanRoomIcon,
   type TimeControlId,
 } from '../utils/lanProtocol';
 import { type LobbyConnectionState } from '../utils/lanLobby';
 import { useLanSession } from '../contexts/LanSessionContext';
 import { ChessBoard } from './ChessBoard';
-import { preloadPieceStyle } from './ChessPieces';
+import { ChessPieceSvg, preloadPieceStyle } from './ChessPieces';
 import { EndgameKingBadge } from './EndgameKingBadge';
 import { EvalBar } from './EvalBar';
 import { MoveList } from './MoveList';
@@ -102,35 +108,26 @@ const AI_LEVELS: Record<AiLevelId, { label: string; depth: number; eloHint: stri
   hard: { label: '大师', depth: 12, eloHint: '~2000' },
 };
 
-const AI_OPPONENT_APPEARANCE: Record<
-  AiLevelId,
-  { boardTheme: BoardThemeId; pieceStyle: PieceStyleId }
-> = {
-  easy: { boardTheme: 'soft-walnut', pieceStyle: 'alpha' },
-  medium: { boardTheme: 'forest-green', pieceStyle: 'merida' },
-  hard: { boardTheme: 'slate-blue', pieceStyle: 'cburnett' },
+const ROOM_ICON_PIECE_LABELS: Record<PieceType, string> = {
+  k: '王',
+  q: '后',
+  r: '车',
+  b: '象',
+  n: '马',
+  p: '兵',
 };
 
-function resolveAiOpponentAppearance(
-  level: AiLevelId,
-  localBoardTheme: BoardThemeId,
-  localPieceStyle: PieceStyleId
-): { boardTheme: BoardThemeId; pieceStyle: PieceStyleId } {
-  const base = AI_OPPONENT_APPEARANCE[level];
-  return {
-    boardTheme:
-      base.boardTheme === localBoardTheme
-        ? localBoardTheme === 'forest-green'
-          ? 'slate-blue'
-          : 'forest-green'
-        : base.boardTheme,
-    pieceStyle:
-      base.pieceStyle === localPieceStyle
-        ? localPieceStyle === 'merida'
-          ? 'alpha'
-          : 'merida'
-        : base.pieceStyle,
-  };
+const ROOM_ICON_STYLE_LABELS: Record<PieceStyleId, string> = {
+  cburnett: 'Cburnett',
+  merida: 'Merida',
+  alpha: 'Alpha',
+};
+
+function makeRandomRoomIcon(): LanRoomIcon {
+  const piece = ROOM_ICON_PIECES[Math.floor(Math.random() * ROOM_ICON_PIECES.length)];
+  const color: PieceColor = Math.random() < 0.5 ? 'w' : 'b';
+  const style = ROOM_ICON_STYLES[Math.floor(Math.random() * ROOM_ICON_STYLES.length)];
+  return { piece, color, style };
 }
 
 interface ActiveOpeningSweep {
@@ -170,32 +167,25 @@ function buildEndgameOutcome(
   return { result: '0-1', winner: 'b', loser: 'w', reason: resolvedReason };
 }
 
-function MiniBoardPreview({
-  themeId,
-  compact = false,
+function RoomPieceIcon({
+  icon,
+  variant = 'card',
+  testId,
 }: {
-  themeId: BoardThemeId;
-  compact?: boolean;
+  icon: LanRoomIcon;
+  variant?: 'card' | 'header' | 'preview';
+  testId?: string;
 }) {
-  const palette = BOARD_THEMES[themeId] ?? BOARD_THEMES['lichess-brown'];
+  const cls =
+    variant === 'preview'
+      ? 'lan-room-icon-badge is-preview'
+      : variant === 'header'
+        ? 'lan-room-icon-badge is-header'
+        : 'lan-room-icon-badge';
   return (
-    <div
-      className={`lan-mini-board ${compact ? 'is-compact' : ''}`}
-      aria-hidden="true"
-      title={`棋盘主题：${palette.name}`}
-    >
-      {Array.from({ length: 16 }, (_, idx) => {
-        const row = Math.floor(idx / 4);
-        const col = idx % 4;
-        const isDark = (row + col) % 2 === 1;
-        return (
-          <span
-            key={idx}
-            style={{ backgroundColor: isDark ? palette.dark : palette.light }}
-          />
-        );
-      })}
-    </div>
+    <span className={cls} data-testid={testId} aria-hidden="true">
+      <ChessPieceSvg color={icon.color} type={icon.piece} styleOverride={icon.style} />
+    </span>
   );
 }
 
@@ -262,6 +252,15 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [aiBlackMs, setAiBlackMs] = useState(() => makeInitialAiMs('10+0'));
   const aiLastTickRef = useRef<number | null>(null);
   const aiSessionRef = useRef(0);
+  const aiDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [aiUndoAvailable, setAiUndoAvailable] = useState(false);
+
+  const clearAiDelayTimer = useCallback(() => {
+    if (aiDelayTimerRef.current) {
+      clearTimeout(aiDelayTimerRef.current);
+      aiDelayTimerRef.current = null;
+    }
+  }, []);
 
   const aiCustomSpec = useMemo<CustomTimeControl>(
     () => {
@@ -300,6 +299,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
     resetGame,
     offerDraw,
     respondDraw,
+    offerTakeback,
+    respondTakeback,
     sendChat,
   } = useLanSession();
 
@@ -330,11 +331,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [spectatorReviewByPly, setSpectatorReviewByPly] = useState<Record<number, MoveReviewData>>({});
   const lastSpectatorGameIdRef = useRef<string | null>(null);
 
-  // Opening-moment opponent theme sweep state (strictly transient; unmounted on finish)
-  const [aiSweep, setAiSweep] = useState<ActiveOpeningSweep | null>(null);
+  // Opening-moment opponent theme sweep state (LAN PK only; strictly unmounted on finish)
   const [lanSweep, setLanSweep] = useState<ActiveOpeningSweep | null>(null);
   const lastLanPhaseByGameRef = useRef<Map<string, LanGamePhase>>(new Map());
   const playedLanSweepGameIdsRef = useRef<Set<string>>(new Set());
+
+  // Clean up any pending AI move delay timer on unmount
+  useEffect(() => {
+    return () => {
+      clearAiDelayTimer();
+    };
+  }, [clearAiDelayTimer]);
 
   // Lazily start lobby when user visits LAN PK tab; NEVER tear down on tab/page switch!
   useEffect(() => {
@@ -348,24 +355,16 @@ export const PlayView: React.FC<PlayViewProps> = ({
     syncAppearance(boardTheme, pieceStyle);
   }, [boardTheme, pieceStyle, syncAppearance]);
 
-  // Preload AI opponent's piece style when opening sweep feature is enabled
-  useEffect(() => {
-    if (playMode === 'ai' && showOpponentTheme) {
-      const opp = resolveAiOpponentAppearance(aiLevel, boardTheme, pieceStyle);
-      preloadPieceStyle(opp.pieceStyle);
-    }
-  }, [playMode, showOpponentTheme, aiLevel, boardTheme, pieceStyle]);
-
-  // Clear active sweeps immediately if user disables showOpponentTheme
+  // Clear active sweep immediately if user disables showOpponentTheme
   useEffect(() => {
     if (!showOpponentTheme) {
-      setAiSweep(null);
       setLanSweep(null);
     }
   }, [showOpponentTheme]);
 
   // Preload opponent piece style during waiting phase & trigger LAN opening sweep
-  // strictly on the waiting -> playing transition (when BOTH players click Ready).
+  // strictly on the waiting -> playing transition (when BOTH players click Ready),
+  // and skip completely when opponent uses the exact same board theme & piece style.
   useEffect(() => {
     if (!roomSnapshot) {
       setLanSweep(null);
@@ -396,10 +395,16 @@ export const PlayView: React.FC<PlayViewProps> = ({
       return;
     }
 
+    const resolvedOppTheme = oppTheme ?? boardTheme;
+    const resolvedOppPieceStyle = oppPieceStyle ?? pieceStyle;
+    const isSameAppearance =
+      resolvedOppTheme === boardTheme && resolvedOppPieceStyle === pieceStyle;
+
     const transitionedToPlaying = prevPhase === 'waiting' && nextPhase === 'playing';
     if (
       showOpponentTheme &&
       transitionedToPlaying &&
+      !isSameAppearance &&
       roomSnapshot.moves.length === 0 &&
       !roomSnapshot.resultText &&
       !playedLanSweepGameIdsRef.current.has(gameId)
@@ -409,8 +414,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
         key: `${roomSnapshot.roomId}-${gameId}`,
         fen: roomSnapshot.fen,
         flipped: selfInfo.color === 'b',
-        boardTheme: oppTheme ?? boardTheme,
-        pieceStyle: oppPieceStyle ?? pieceStyle,
+        boardTheme: resolvedOppTheme,
+        pieceStyle: resolvedOppPieceStyle,
       });
     }
   }, [roomSnapshot, selfInfo, showOpponentTheme, boardTheme, pieceStyle]);
@@ -478,6 +483,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setAiMoves((prev) => [...prev, moveObj.san]);
       const end = evaluateAiStatus(chess);
       if (end) {
+        clearAiDelayTimer();
+        setAiUndoAvailable(false);
         setAiResultText(end.text);
         setAiResultCode(end.code);
         setAiEndgameReason(end.reason);
@@ -491,12 +498,13 @@ export const PlayView: React.FC<PlayViewProps> = ({
         isPromotion: Boolean(moveObj.promotion),
       });
     },
-    [aiTimeControl, aiCustomSpec, evaluateAiStatus]
+    [aiTimeControl, aiCustomSpec, evaluateAiStatus, clearAiDelayTimer]
   );
 
   // Reset AI board to "Ready" state — NEVER auto-starts Stockfish until user clicks 开始对局!
   const resetAiToReady = useCallback(
     (opts?: { color?: PieceColor; level?: AiLevelId; timeControl?: TimeControlId; custom?: CustomTimeControl }) => {
+      clearAiDelayTimer();
       aiSessionRef.current++;
       const nextTc = opts?.timeControl ?? aiTimeControl;
       const nextCustom = opts?.custom ?? aiCustomSpec;
@@ -513,16 +521,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setAiEndgameReason(null);
       setAiThinking(false);
       setAiStarted(false);
-      setAiSweep(null);
+      setAiUndoAvailable(false);
       setAiWhiteMs(makeInitialAiMs(nextTc, nextCustom));
       setAiBlackMs(makeInitialAiMs(nextTc, nextCustom));
       aiLastTickRef.current = null;
       setAiGameKey((k) => k + 1);
     },
-    [aiTimeControl, aiCustomSpec]
+    [aiTimeControl, aiCustomSpec, clearAiDelayTimer]
   );
 
   const handleStartAiGame = useCallback(() => {
+    clearAiDelayTimer();
     const tcOpt = getTimeControlOption(aiTimeControl, aiCustomSpec);
     setAiCustomMinInput(String(clampCustomTime(aiCustomSpec).minutes));
     setAiCustomIncInput(String(clampCustomTime(aiCustomSpec).incrementSec));
@@ -531,22 +540,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setAiResultText(null);
     setAiResultCode('*');
     setAiEndgameReason(null);
+    setAiUndoAvailable(false);
     aiLastTickRef.current = tcOpt.unlimited ? null : Date.now();
-    if (showOpponentTheme) {
-      const opp = resolveAiOpponentAppearance(aiLevel, boardTheme, pieceStyle);
-      preloadPieceStyle(opp.pieceStyle);
-      setAiSweep({
-        key: `ai-${aiGameKey}-${Date.now()}`,
-        fen: aiChessRef.current.fen(),
-        flipped: aiPlayerColor === 'b',
-        boardTheme: opp.boardTheme,
-        pieceStyle: opp.pieceStyle,
-      });
-    } else {
-      setAiSweep(null);
-    }
     setAiStarted(true);
-  }, [aiTimeControl, aiCustomSpec, showOpponentTheme, aiLevel, boardTheme, pieceStyle, aiGameKey, aiPlayerColor]);
+  }, [aiTimeControl, aiCustomSpec, clearAiDelayTimer]);
 
   // AI countdown timer (runs strictly after aiStarted === true!)
   useEffect(() => {
@@ -566,6 +563,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
         setAiWhiteMs((ms) => {
           const next = Math.max(0, ms - elapsed);
           if (next <= 0) {
+            clearAiDelayTimer();
+            aiSessionRef.current++;
+            setAiThinking(false);
+            setAiUndoAvailable(false);
             setAiResultText('白方超时，黑方获胜');
             setAiResultCode('0-1');
             setAiEndgameReason('timeout');
@@ -576,6 +577,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
         setAiBlackMs((ms) => {
           const next = Math.max(0, ms - elapsed);
           if (next <= 0) {
+            clearAiDelayTimer();
+            aiSessionRef.current++;
+            setAiThinking(false);
+            setAiUndoAvailable(false);
             setAiResultText('黑方超时，白方获胜');
             setAiResultCode('1-0');
             setAiEndgameReason('timeout');
@@ -586,9 +591,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
     }, 200);
 
     return () => clearInterval(id);
-  }, [playMode, aiStarted, aiResultText, aiTimeControl, aiCustomSpec]);
+  }, [playMode, aiStarted, aiResultText, aiTimeControl, aiCustomSpec, clearAiDelayTimer]);
 
-  // Trigger Stockfish reply ONLY when aiStarted is explicitly true!
+  // Trigger Stockfish reply ONLY when aiStarted is explicitly true, with human-like dynamic delay!
   useEffect(() => {
     if (playMode !== 'ai' || !aiStarted || aiResultText) return;
     const chess = aiChessRef.current;
@@ -596,7 +601,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
     const aiColor: PieceColor = aiPlayerColor === 'w' ? 'b' : 'w';
     if (chess.turn() !== aiColor) return;
 
+    clearAiDelayTimer();
     const sessionId = ++aiSessionRef.current;
+    const searchStartedAt = Date.now();
+    const currentMoveCount = chess.history().length;
     setAiThinking(true);
     const fenToSearch = chess.fen();
     const depth = AI_LEVELS[aiLevel].depth;
@@ -613,11 +621,37 @@ export const PlayView: React.FC<PlayViewProps> = ({
         const from = bestUci.slice(0, 2);
         const to = bestUci.slice(2, 4);
         const promo = bestUci.length > 4 ? (bestUci[4] as PieceType) : undefined;
-        const moveObj = aiChessRef.current.move({ from, to, promotion: promo || 'q' });
-        if (moveObj) {
-          applyAiMoveUpdate(aiChessRef.current, moveObj);
+
+        let isCapture = false;
+        let isCheck = false;
+        try {
+          const probe = new Chess(fenToSearch);
+          const simulated = probe.move({ from, to, promotion: promo || 'q' });
+          if (simulated) {
+            isCapture = Boolean(simulated.captured);
+            isCheck = probe.inCheck();
+          }
+        } catch {
+          // ignore probe errors
         }
-        setAiThinking(false);
+
+        const targetDelayMs = getBotThinkDelayMs(aiLevel, {
+          isCapture,
+          isCheck,
+          moveCount: currentMoveCount,
+        });
+        const elapsedMs = Date.now() - searchStartedAt;
+        const remainingMs = Math.max(0, targetDelayMs - elapsedMs);
+
+        aiDelayTimerRef.current = setTimeout(() => {
+          aiDelayTimerRef.current = null;
+          if (aiSessionRef.current !== sessionId) return;
+          const moveObj = aiChessRef.current.move({ from, to, promotion: promo || 'q' });
+          if (moveObj) {
+            applyAiMoveUpdate(aiChessRef.current, moveObj);
+          }
+          setAiThinking(false);
+        }, remainingMs);
       })
       .catch(() => {
         if (aiSessionRef.current === sessionId) {
@@ -626,11 +660,34 @@ export const PlayView: React.FC<PlayViewProps> = ({
       });
 
     return () => {
+      clearAiDelayTimer();
       if (aiSessionRef.current === sessionId) {
         aiSessionRef.current++;
       }
     };
-  }, [playMode, aiStarted, aiFen, aiPlayerColor, aiLevel, aiResultText, applyAiMoveUpdate]);
+  }, [playMode, aiStarted, aiFen, aiPlayerColor, aiLevel, aiResultText, applyAiMoveUpdate, clearAiDelayTimer]);
+
+  const handleAiUndo = useCallback(() => {
+    if (!aiStarted || aiResultText || aiMoves.length === 0 || !aiUndoAvailable) return;
+    clearAiDelayTimer();
+    aiSessionRef.current++;
+    setAiThinking(false);
+
+    const chess = aiChessRef.current;
+    const pliesToUndo = chess.turn() === aiPlayerColor && aiMoves.length >= 2 ? 2 : 1;
+    let undoneCount = 0;
+    for (let i = 0; i < pliesToUndo; i++) {
+      if (chess.undo()) undoneCount++;
+    }
+    if (undoneCount === 0) return;
+
+    const historyVerbose = chess.history({ verbose: true });
+    const prevMove = historyVerbose.length > 0 ? historyVerbose[historyVerbose.length - 1] : null;
+    setAiFen(chess.fen());
+    setAiMoves(historyVerbose.map((m) => m.san));
+    setAiLastMove(prevMove ? { from: prevMove.from, to: prevMove.to } : null);
+    setAiUndoAvailable(false);
+  }, [aiStarted, aiResultText, aiMoves.length, aiUndoAvailable, aiPlayerColor, clearAiDelayTimer]);
 
   const handleAiBoardMove = useCallback(
     (from: string, to: string, promotion?: PieceType): boolean => {
@@ -640,6 +697,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       try {
         const moveObj = chess.move({ from, to, promotion: promotion || 'q' });
         if (!moveObj) return false;
+        setAiUndoAvailable(true);
         applyAiMoveUpdate(chess, moveObj);
         return true;
       } catch {
@@ -800,7 +858,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
   };
 
   const openCreateRoomModal = () => {
-    setRoomConfigDraft({ ...DEFAULT_LAN_ROOM_CONFIG });
+    setRoomConfigDraft({
+      ...DEFAULT_LAN_ROOM_CONFIG,
+      icon: makeRandomRoomIcon(),
+    });
     setRoomCustomMinInput(String(DEFAULT_CUSTOM_MINUTES));
     setRoomCustomIncInput(String(DEFAULT_CUSTOM_INCREMENT_SEC));
     setRoomModalMode('create');
@@ -809,7 +870,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const openEditRoomSettings = () => {
     if (!roomSnapshot) return;
     const cfg = roomSnapshot.config;
-    setRoomConfigDraft({ ...cfg });
+    setRoomConfigDraft({
+      ...cfg,
+      icon: cfg.icon ? { ...cfg.icon } : getDeterministicRoomIcon(roomSnapshot.roomId),
+    });
     setRoomCustomMinInput(String(cfg.customMinutes ?? DEFAULT_CUSTOM_MINUTES));
     setRoomCustomIncInput(String(cfg.customIncrementSec ?? DEFAULT_CUSTOM_INCREMENT_SEC));
     setRoomModalMode('edit');
@@ -999,6 +1063,108 @@ export const PlayView: React.FC<PlayViewProps> = ({
             </label>
           </div>
 
+          {/* Room Piece Icon Picker */}
+          <div className="lan-config-section" data-testid="lan-icon-picker-section">
+            <span className="lan-field-label">房间图标</span>
+            {(() => {
+              const draftIcon: LanRoomIcon =
+                roomConfigDraft.icon ?? getDeterministicRoomIcon(roomSnapshot?.roomId ?? '1000');
+              return (
+                <div className="lan-icon-picker">
+                  <div className="lan-icon-picker-preview-col">
+                    <RoomPieceIcon
+                      icon={draftIcon}
+                      variant="preview"
+                      testId="lan-icon-picker-preview"
+                    />
+                    <button
+                      type="button"
+                      className="lan-icon-rand-btn"
+                      data-testid="lan-icon-random-btn"
+                      onClick={() =>
+                        setRoomConfigDraft((prev) => ({
+                          ...prev,
+                          icon: makeRandomRoomIcon(),
+                        }))
+                      }
+                    >
+                      <Shuffle size={11} aria-hidden="true" />
+                      <span>随机</span>
+                    </button>
+                  </div>
+                  <div className="lan-icon-picker-controls">
+                    <div className="lan-icon-picker-row" role="group" aria-label="棋子类型">
+                      {ROOM_ICON_PIECES.map((p) => {
+                        const active = draftIcon.piece === p;
+                        return (
+                          <button
+                            key={p}
+                            type="button"
+                            data-testid={`lan-icon-piece-${p}`}
+                            aria-pressed={active}
+                            className={`lan-icon-picker-chip ${active ? 'is-active' : ''}`}
+                            onClick={() =>
+                              setRoomConfigDraft((prev) => ({
+                                ...prev,
+                                icon: { ...draftIcon, piece: p },
+                              }))
+                            }
+                          >
+                            {ROOM_ICON_PIECE_LABELS[p]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="lan-icon-picker-row" role="group" aria-label="棋子颜色">
+                      {(['w', 'b'] as PieceColor[]).map((c) => {
+                        const active = draftIcon.color === c;
+                        return (
+                          <button
+                            key={c}
+                            type="button"
+                            data-testid={`lan-icon-color-${c}`}
+                            aria-pressed={active}
+                            className={`lan-icon-picker-chip ${active ? 'is-active' : ''}`}
+                            onClick={() =>
+                              setRoomConfigDraft((prev) => ({
+                                ...prev,
+                                icon: { ...draftIcon, color: c },
+                              }))
+                            }
+                          >
+                            {c === 'w' ? '白棋' : '黑棋'}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="lan-icon-picker-row" role="group" aria-label="棋子样式">
+                      {ROOM_ICON_STYLES.map((st) => {
+                        const active = draftIcon.style === st;
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            data-testid={`lan-icon-style-${st}`}
+                            aria-pressed={active}
+                            className={`lan-icon-picker-chip ${active ? 'is-active' : ''}`}
+                            onClick={() =>
+                              setRoomConfigDraft((prev) => ({
+                                ...prev,
+                                icon: { ...draftIcon, style: st },
+                              }))
+                            }
+                          >
+                            {ROOM_ICON_STYLE_LABELS[st]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+
           <div className="lan-modal-actions-row">
             <button
               type="button"
@@ -1127,16 +1293,6 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 endgameOutcome={aiEndgameOutcome}
                 onMove={handleAiBoardMove}
               />
-              {showOpponentTheme && aiSweep && (
-                <OpponentThemeSweepOverlay
-                  key={aiSweep.key}
-                  fen={aiSweep.fen}
-                  flipped={aiSweep.flipped}
-                  opponentBoardTheme={aiSweep.boardTheme}
-                  opponentPieceStyle={aiSweep.pieceStyle}
-                  onComplete={() => setAiSweep(null)}
-                />
-              )}
             </div>
 
             <PlayerBar
@@ -1306,8 +1462,22 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   <button
                     type="button"
                     className="lan-btn"
+                    data-testid="ai-undo-btn"
+                    disabled={Boolean(aiResultText) || aiMoves.length === 0 || !aiUndoAvailable}
+                    onClick={handleAiUndo}
+                  >
+                    <Undo2 size={14} aria-hidden="true" />
+                    <span>悔棋</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="lan-btn"
                     disabled={Boolean(aiResultText) || aiMoves.length === 0}
                     onClick={() => {
+                      clearAiDelayTimer();
+                      aiSessionRef.current++;
+                      setAiThinking(false);
+                      setAiUndoAvailable(false);
                       setAiResultText(aiPlayerColor === 'w' ? '你已认输，黑方获胜' : '你已认输，白方获胜');
                       setAiResultCode(aiPlayerColor === 'w' ? '0-1' : '1-0');
                       setAiEndgameReason('resignation');
@@ -1422,6 +1592,19 @@ export const PlayView: React.FC<PlayViewProps> = ({
       !isSpectator &&
       !roomSnapshot.resultText &&
       roomSnapshot.drawOffer?.fromPeerId === selfInfo.peerId;
+    const incomingTakebackOffer =
+      !isSpectator &&
+      !roomSnapshot.resultText &&
+      roomSnapshot.takebackOffer &&
+      roomSnapshot.takebackOffer.fromPeerId !== selfInfo.peerId
+        ? roomSnapshot.takebackOffer
+        : null;
+    const myTakebackOfferPending =
+      !isSpectator &&
+      !roomSnapshot.resultText &&
+      roomSnapshot.takebackOffer?.fromPeerId === selfInfo.peerId;
+    const currentRoomIcon: LanRoomIcon =
+      roomSnapshot.config.icon ?? getDeterministicRoomIcon(roomSnapshot.roomId);
 
     const chatSection = (
       <div className="lan-chat-panel" data-testid="lan-chat-panel">
@@ -1623,6 +1806,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
           >
             <div className="play-panel-header">
               <div className="lan-room-code-head">
+                <RoomPieceIcon
+                  icon={currentRoomIcon}
+                  variant="header"
+                  testId="lan-room-header-icon"
+                />
                 <span className="lan-room-code-badge">{roomSnapshot.roomId}</span>
                 <button
                   type="button"
@@ -1724,6 +1912,34 @@ export const PlayView: React.FC<PlayViewProps> = ({
               </div>
             )}
 
+            {/* Non-blocking takeback offer banner */}
+            {incomingTakebackOffer && (
+              <div className="lan-draw-banner" role="status" data-testid="lan-takeback-banner">
+                <span className="lan-draw-text">
+                  <Undo2 size={14} aria-hidden="true" />
+                  <span>对方请求悔上一步，是否同意？</span>
+                </span>
+                <div className="lan-draw-actions">
+                  <button
+                    type="button"
+                    data-testid="lan-takeback-accept-btn"
+                    className="lan-btn lan-btn-primary lan-btn-sm"
+                    onClick={() => respondTakeback(true)}
+                  >
+                    同意
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="lan-takeback-decline-btn"
+                    className="lan-btn lan-btn-sm"
+                    onClick={() => respondTakeback(false)}
+                  >
+                    拒绝
+                  </button>
+                </div>
+              </div>
+            )}
+
             {participantsBox}
 
             {isSpectator && (
@@ -1746,6 +1962,25 @@ export const PlayView: React.FC<PlayViewProps> = ({
             <div className={`lan-room-actions-grid ${isSpectator ? 'is-single' : ''}`}>
               {!isSpectator && (
                 <>
+                  <button
+                    type="button"
+                    className="lan-btn"
+                    data-testid="lan-takeback-btn"
+                    disabled={
+                      Boolean(roomSnapshot.resultText) ||
+                      !isPlayingPhase ||
+                      roomSnapshot.moves.length === 0 ||
+                      roomSnapshot.lastMoveUndoUsed ||
+                      myTakebackOfferPending
+                    }
+                    onClick={() => {
+                      offerTakeback();
+                      onNotify('已向对手发送悔棋请求', 'info');
+                    }}
+                  >
+                    <Undo2 size={14} aria-hidden="true" />
+                    <span>{myTakebackOfferPending ? '等待对方回应' : '悔棋'}</span>
+                  </button>
                   <button
                     type="button"
                     className="lan-btn"
@@ -1785,7 +2020,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
               )}
               <button
                 type="button"
-                className="lan-btn"
+                className={`lan-btn ${!isSpectator ? 'lan-btn-span-2' : ''}`}
                 data-testid="lan-leave-room-btn"
                 onClick={leaveRoom}
               >
@@ -2006,7 +2241,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     </div>
 
                     <div className="lan-room-host-row">
-                      <MiniBoardPreview themeId={boardTheme} />
+                      <RoomPieceIcon
+                        icon={room.config?.icon ?? getDeterministicRoomIcon(room.roomId)}
+                        testId={`lan-room-icon-${room.roomId}`}
+                      />
                       <div className="lan-room-host">{room.hostName}</div>
                     </div>
 

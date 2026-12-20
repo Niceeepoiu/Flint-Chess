@@ -138,10 +138,34 @@ export function formatClockMs(ms: number, unlimited = false): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
+export interface LanRoomIcon {
+  piece: PieceType;
+  color: PieceColor;
+  style: PieceStyleId;
+}
+
+export const ROOM_ICON_PIECES: PieceType[] = ['k', 'q', 'r', 'b', 'n', 'p'];
+export const ROOM_ICON_STYLES: PieceStyleId[] = ['cburnett', 'merida', 'alpha'];
+
+export function getDeterministicRoomIcon(roomId: string): LanRoomIcon {
+  const seed = String(roomId || '0000').trim() || '0000';
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const h = hash >>> 0;
+  const piece = ROOM_ICON_PIECES[h % ROOM_ICON_PIECES.length];
+  const color: PieceColor = ((h >>> 4) & 1) === 0 ? 'w' : 'b';
+  const style = ROOM_ICON_STYLES[(h >>> 7) % ROOM_ICON_STYLES.length];
+  return { piece, color, style };
+}
+
 export interface LanRoomConfig extends CustomTimeControl {
   timeControl: TimeControlId;
   allowChat: boolean;
   playersSeeSpectatorChat: boolean;
+  icon?: LanRoomIcon;
 }
 
 export const DEFAULT_LAN_ROOM_CONFIG: LanRoomConfig = {
@@ -226,6 +250,12 @@ export interface LanDrawOffer {
   fromName: string;
 }
 
+export interface LanTakebackOffer {
+  fromPeerId: string;
+  fromColor: PieceColor;
+  fromName: string;
+}
+
 export interface LanRoomSnapshot {
   roomId: string;
   gameId: string;
@@ -248,6 +278,8 @@ export interface LanRoomSnapshot {
   moves: LanMoveRecord[];
   chat: LanChatMessage[];
   drawOffer: LanDrawOffer | null;
+  takebackOffer: LanTakebackOffer | null;
+  lastMoveUndoUsed: boolean;
   clock: LanClockState;
   resultText: string | null;
   resultCode: '1-0' | '0-1' | '1/2-1/2' | '*';
@@ -290,6 +322,9 @@ export type RoomWireMessage =
   | { type: 'room:chat-msg'; message: LanChatMessage }
   | { type: 'room:draw-offer'; peerId: string }
   | { type: 'room:draw-response'; peerId: string; accepted: boolean }
+  | { type: 'room:takeback-offer'; peerId: string }
+  | { type: 'room:takeback-response'; peerId: string; accepted: boolean }
+  | { type: 'room:notice'; text: string; level?: 'info' | 'error' | 'success' }
   | { type: 'room:ready'; peerId: string; ready: boolean }
   | { type: 'room:theme'; peerId: string; boardTheme?: BoardThemeId; pieceStyle?: PieceStyleId }
   | { type: 'room:update-config'; peerId: string; config: LanRoomConfig };
