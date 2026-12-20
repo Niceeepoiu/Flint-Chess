@@ -75,6 +75,7 @@ interface LanSessionContextValue {
   syncAppearance: (theme: BoardThemeId, pieceStyle: PieceStyleId) => void;
   leaveRoom: () => void;
   tryMove: (from: string, to: string, promotion?: PieceType) => boolean;
+  setReady: (ready: boolean) => void;
   resign: () => void;
   resetGame: () => void;
   offerDraw: () => void;
@@ -345,7 +346,7 @@ export const LanSessionProvider: React.FC<{
     if (!hostRef.current) return false;
     const ok = hostRef.current.updateConfigLocal(config);
     if (ok) {
-      notifyRef.current('房间设置已更新并同步', 'success');
+      notifyRef.current('房间设置已更新，双方需重新准备', 'success');
     } else {
       notifyRef.current('对局已开始，无法修改房间设置', 'info');
     }
@@ -367,7 +368,7 @@ export const LanSessionProvider: React.FC<{
       if (!roomSnapshot || !selfInfo || selfInfo.role !== 'player' || !selfInfo.color) {
         return false;
       }
-      if (roomSnapshot.resultText) return false;
+      if (roomSnapshot.gamePhase !== 'playing' || roomSnapshot.resultText) return false;
       const turn = (roomSnapshot.fen.split(' ')[1] as PieceColor) || 'w';
       if (turn !== selfInfo.color) return false;
 
@@ -389,6 +390,11 @@ export const LanSessionProvider: React.FC<{
     },
     [roomSnapshot, selfInfo]
   );
+
+  const setReady = useCallback((ready: boolean) => {
+    if (hostRef.current) hostRef.current.setReadyLocal(ready);
+    else clientRef.current?.setReady(ready);
+  }, []);
 
   const resign = useCallback(() => {
     if (hostRef.current) hostRef.current.resignLocal();
@@ -437,6 +443,7 @@ export const LanSessionProvider: React.FC<{
         syncAppearance,
         leaveRoom,
         tryMove,
+        setReady,
         resign,
         resetGame,
         offerDraw,

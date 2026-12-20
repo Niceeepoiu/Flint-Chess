@@ -7,7 +7,13 @@ export const LAN_ROOM_TTL_MS = 20_000;
 export const LAN_HEARTBEAT_MS = 5_000;
 
 export type LanRoomStatus = 'waiting' | 'playing';
+export type LanGamePhase = 'waiting' | 'playing' | 'ended';
 export type LanParticipantRole = 'player' | 'spectator';
+
+export interface LanReadyState {
+  white: boolean;
+  black: boolean;
+}
 
 export type TimeControlCategory = 'bullet' | 'blitz' | 'rapid' | 'classical' | 'custom';
 export type TimeControlId =
@@ -226,6 +232,8 @@ export interface LanRoomSnapshot {
   hostPeerId: string;
   fen: string;
   status: LanRoomStatus;
+  gamePhase: LanGamePhase;
+  ready: LanReadyState;
   config: LanRoomConfig;
   whiteName: string;
   blackName: string;
@@ -282,6 +290,7 @@ export type RoomWireMessage =
   | { type: 'room:chat-msg'; message: LanChatMessage }
   | { type: 'room:draw-offer'; peerId: string }
   | { type: 'room:draw-response'; peerId: string; accepted: boolean }
+  | { type: 'room:ready'; peerId: string; ready: boolean }
   | { type: 'room:theme'; peerId: string; boardTheme?: BoardThemeId; pieceStyle?: PieceStyleId }
   | { type: 'room:update-config'; peerId: string; config: LanRoomConfig };
 

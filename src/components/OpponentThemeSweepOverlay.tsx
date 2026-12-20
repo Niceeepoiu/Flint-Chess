@@ -44,7 +44,7 @@ export const OpponentThemeSweepOverlay: React.FC<OpponentThemeSweepOverlayProps>
     const reduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const timer = setTimeout(finishOnce, reduced ? 40 : 1450);
+    const timer = setTimeout(finishOnce, reduced ? 40 : 1350);
     return () => clearTimeout(timer);
   }, []);
 
@@ -82,7 +82,7 @@ export const OpponentThemeSweepOverlay: React.FC<OpponentThemeSweepOverlayProps>
 
   return (
     <div
-      className="opponent-theme-sweep-overlay"
+      className="opponent-theme-overlay"
       data-testid="opponent-theme-sweep"
       data-opponent-board-theme={opponentBoardTheme}
       data-opponent-piece-style={opponentPieceStyle}

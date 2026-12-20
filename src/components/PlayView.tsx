@@ -66,6 +66,7 @@ import {
   formatTimeControlLabel,
   getTimeControlOption,
   type CustomTimeControl,
+  type LanGamePhase,
   type LanParticipantRole,
   type LanRoomConfig,
   type TimeControlId,
@@ -294,6 +295,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     syncAppearance,
     leaveRoom,
     tryMove,
+    setReady,
     resign,
     resetGame,
     offerDraw,
@@ -331,6 +333,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   // Opening-moment opponent theme sweep state (strictly transient; unmounted on finish)
   const [aiSweep, setAiSweep] = useState<ActiveOpeningSweep | null>(null);
   const [lanSweep, setLanSweep] = useState<ActiveOpeningSweep | null>(null);
+  const lastLanPhaseByGameRef = useRef<Map<string, LanGamePhase>>(new Map());
   const playedLanSweepGameIdsRef = useRef<Set<string>>(new Set());
 
   // Lazily start lobby when user visits LAN PK tab; NEVER tear down on tab/page switch!
@@ -361,36 +364,56 @@ export const PlayView: React.FC<PlayViewProps> = ({
     }
   }, [showOpponentTheme]);
 
-  // Trigger LAN opening sweep strictly once per game right when match begins
+  // Preload opponent piece style during waiting phase & trigger LAN opening sweep
+  // strictly on the waiting -> playing transition (when BOTH players click Ready).
   useEffect(() => {
     if (!roomSnapshot) {
       setLanSweep(null);
+      lastLanPhaseByGameRef.current.clear();
       return;
     }
-    if (!showOpponentTheme || !selfInfo || selfInfo.role === 'spectator' || !selfInfo.color) {
+
+    const gameId = roomSnapshot.gameId;
+    const prevPhase = lastLanPhaseByGameRef.current.get(gameId);
+    const nextPhase = roomSnapshot.gamePhase;
+    lastLanPhaseByGameRef.current.set(gameId, nextPhase);
+
+    if (!selfInfo || selfInfo.role === 'spectator' || !selfInfo.color) {
       return;
     }
-    if (roomSnapshot.status !== 'playing' || roomSnapshot.moves.length > 0 || roomSnapshot.resultText) {
-      return;
-    }
+
     const oppTheme =
       selfInfo.color === 'w' ? roomSnapshot.blackBoardTheme : roomSnapshot.whiteBoardTheme;
     const oppPieceStyle =
       selfInfo.color === 'w' ? roomSnapshot.blackPieceStyle : roomSnapshot.whitePieceStyle;
-    if (oppPieceStyle) {
+
+    if (showOpponentTheme && oppPieceStyle) {
       preloadPieceStyle(oppPieceStyle);
     }
-    if (oppTheme && oppPieceStyle && !playedLanSweepGameIdsRef.current.has(roomSnapshot.gameId)) {
-      playedLanSweepGameIdsRef.current.add(roomSnapshot.gameId);
+
+    if (nextPhase === 'waiting') {
+      setLanSweep(null);
+      return;
+    }
+
+    const transitionedToPlaying = prevPhase === 'waiting' && nextPhase === 'playing';
+    if (
+      showOpponentTheme &&
+      transitionedToPlaying &&
+      roomSnapshot.moves.length === 0 &&
+      !roomSnapshot.resultText &&
+      !playedLanSweepGameIdsRef.current.has(gameId)
+    ) {
+      playedLanSweepGameIdsRef.current.add(gameId);
       setLanSweep({
-        key: roomSnapshot.gameId,
+        key: `${roomSnapshot.roomId}-${gameId}`,
         fen: roomSnapshot.fen,
         flipped: selfInfo.color === 'b',
-        boardTheme: oppTheme,
-        pieceStyle: oppPieceStyle,
+        boardTheme: oppTheme ?? boardTheme,
+        pieceStyle: oppPieceStyle ?? pieceStyle,
       });
     }
-  }, [roomSnapshot, selfInfo, showOpponentTheme]);
+  }, [roomSnapshot, selfInfo, showOpponentTheme, boardTheme, pieceStyle]);
 
   // Sync retry nickname input whenever duplicate conflict modal opens
   useEffect(() => {
@@ -401,7 +424,13 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
   // Smooth local clock ticking for active LAN room
   useEffect(() => {
-    if (!roomSnapshot || roomSnapshot.resultText || roomSnapshot.clock.unlimited || !roomSnapshot.clock.activeColor) {
+    if (
+      !roomSnapshot ||
+      roomSnapshot.gamePhase !== 'playing' ||
+      roomSnapshot.resultText ||
+      roomSnapshot.clock.unlimited ||
+      !roomSnapshot.clock.activeColor
+    ) {
       return;
     }
     const id = setInterval(() => setClockNow(Date.now()), 200);
@@ -1002,11 +1031,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 setRoomCustomMinInput(String(clamped.minutes));
                 setRoomCustomIncInput(String(clamped.incrementSec));
                 if (isEditRoomModal) {
-                  const ok = updateRoomConfig(finalConfig);
+                  updateRoomConfig(finalConfig);
                   setRoomModalMode(null);
-                  if (ok) {
-                    onNotify('房间设置已更新并立即生效', 'success');
-                  }
                 } else {
                   setRoomModalMode(null);
                   createRoom(finalConfig);
@@ -1338,16 +1364,25 @@ export const PlayView: React.FC<PlayViewProps> = ({
     const bottomColor: PieceColor = flipped ? 'b' : 'w';
     const turn = (roomSnapshot.fen.split(' ')[1] as PieceColor) || 'w';
     const lastLanMove = roomSnapshot.moves.length > 0 ? roomSnapshot.moves[roomSnapshot.moves.length - 1] : null;
+    const bothSeated = Boolean(roomSnapshot.whitePeerId && roomSnapshot.blackPeerId);
+    const isPlayingPhase = roomSnapshot.gamePhase === 'playing';
+    const isWaitingPhase = roomSnapshot.gamePhase === 'waiting';
+    const myReady =
+      !isSpectator && selfInfo.color
+        ? selfInfo.color === 'w'
+          ? roomSnapshot.ready.white
+          : roomSnapshot.ready.black
+        : false;
     const canMove =
       !isSpectator &&
       !roomSnapshot.resultText &&
-      roomSnapshot.status === 'playing' &&
+      isPlayingPhase &&
       selfInfo.color === turn;
 
     const spectatorsList = roomSnapshot.members.filter((m) => m.role === 'spectator');
     const visibleChat = filterVisibleChatMessages(roomSnapshot.chat, selfInfo.role, roomSnapshot.config);
     const isHost = selfInfo.peerId === roomSnapshot.hostPeerId;
-    const isPreGame = roomSnapshot.moves.length === 0 && !roomSnapshot.resultText;
+    const isPreGame = isWaitingPhase && roomSnapshot.moves.length === 0 && !roomSnapshot.resultText;
     const canEditRoomConfig = isHost && isPreGame;
     const lanEndgameOutcome = buildEndgameOutcome(
       roomSnapshot.resultCode,
@@ -1356,6 +1391,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
     // Compute smooth live remaining clock values without mutating snapshot
     const elapsedSinceTick =
+      isPlayingPhase &&
       !roomSnapshot.resultText &&
       !roomSnapshot.clock.unlimited &&
       roomSnapshot.clock.lastTickAt !== null &&
@@ -1526,7 +1562,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 color={topColor}
                 capturedPieces={topColor === 'w' ? lanMaterial.whiteCaptured : lanMaterial.blackCaptured}
                 materialAdvantage={topColor === 'w' ? lanMaterial.whiteAdvantage : -lanMaterial.whiteAdvantage}
-                isTurn={turn === topColor && !roomSnapshot.resultText && roomSnapshot.status === 'playing'}
+                isTurn={isPlayingPhase && turn === topColor && !roomSnapshot.resultText}
                 clockText={topColor === 'w' ? whiteClockText : blackClockText}
                 clockLow={!roomSnapshot.clock.unlimited && (topColor === 'w' ? liveWhiteMs : liveBlackMs) < 15_000}
               />
@@ -1574,7 +1610,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 color={bottomColor}
                 capturedPieces={bottomColor === 'w' ? lanMaterial.whiteCaptured : lanMaterial.blackCaptured}
                 materialAdvantage={bottomColor === 'w' ? lanMaterial.whiteAdvantage : -lanMaterial.whiteAdvantage}
-                isTurn={turn === bottomColor && !roomSnapshot.resultText && roomSnapshot.status === 'playing'}
+                isTurn={isPlayingPhase && turn === bottomColor && !roomSnapshot.resultText}
                 clockText={bottomColor === 'w' ? whiteClockText : blackClockText}
                 clockLow={!roomSnapshot.clock.unlimited && (bottomColor === 'w' ? liveWhiteMs : liveBlackMs) < 15_000}
               />
@@ -1607,15 +1643,60 @@ export const PlayView: React.FC<PlayViewProps> = ({
               ) : (
                 <span className="play-status-tag" data-testid="lan-status-tag">
                   {isSpectator
-                    ? '观众模式'
-                    : roomSnapshot.status === 'waiting'
-                      ? '等待对手加入'
+                    ? isWaitingPhase
+                      ? '等待双方准备后开始'
+                      : '观众模式'
+                    : isWaitingPhase
+                      ? bothSeated
+                        ? '等待双方准备后开始'
+                        : '等待对手加入'
                       : canMove
                         ? '轮到你落子'
                         : '等待对方落子'}
                 </span>
               )}
             </div>
+
+            {isWaitingPhase && (
+              <div className="lan-ready-panel" data-testid="lan-ready-panel">
+                <div className="lan-ready-row">
+                  <span className="lan-ready-player">
+                    <span className="lan-chat-role-pill is-white">白方</span>
+                    <span>{roomSnapshot.whiteName}</span>
+                  </span>
+                  <span
+                    className={`lan-ready-pill ${roomSnapshot.ready.white ? 'is-ready' : 'is-pending'}`}
+                    data-testid="lan-ready-status-white"
+                  >
+                    {roomSnapshot.ready.white ? '已准备' : '未准备'}
+                  </span>
+                </div>
+                <div className="lan-ready-row">
+                  <span className="lan-ready-player">
+                    <span className="lan-chat-role-pill is-black">黑方</span>
+                    <span>{roomSnapshot.blackName}</span>
+                  </span>
+                  <span
+                    className={`lan-ready-pill ${roomSnapshot.ready.black ? 'is-ready' : 'is-pending'}`}
+                    data-testid="lan-ready-status-black"
+                  >
+                    {roomSnapshot.ready.black ? '已准备' : '未准备'}
+                  </span>
+                </div>
+                {!isSpectator && selfInfo.color ? (
+                  <button
+                    type="button"
+                    data-testid="lan-ready-btn"
+                    className={`lan-btn lan-ready-btn ${myReady ? '' : 'lan-btn-primary'}`}
+                    onClick={() => setReady(!myReady)}
+                  >
+                    {myReady ? '取消准备' : '准备'}
+                  </button>
+                ) : (
+                  <div className="lan-ready-hint">等待双方准备后开始</div>
+                )}
+              </div>
+            )}
 
             {/* Non-blocking draw offer banner */}
             {incomingDrawOffer && (
@@ -1671,7 +1752,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     data-testid="lan-offer-draw-btn"
                     disabled={
                       Boolean(roomSnapshot.resultText) ||
-                      roomSnapshot.status !== 'playing' ||
+                      !isPlayingPhase ||
                       roomSnapshot.moves.length === 0 ||
                       myDrawOfferPending
                     }
@@ -1686,7 +1767,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   <button
                     type="button"
                     className="lan-btn"
-                    disabled={Boolean(roomSnapshot.resultText) || roomSnapshot.moves.length === 0}
+                    disabled={Boolean(roomSnapshot.resultText) || !isPlayingPhase || roomSnapshot.moves.length === 0}
                     onClick={resign}
                   >
                     <Flag size={14} aria-hidden="true" />
@@ -1741,7 +1822,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 <div className="lan-moves-title">着法记录</div>
                 {roomSnapshot.moves.length === 0 ? (
                   <div className="lan-moves-empty">
-                    {roomSnapshot.status === 'waiting' ? '等待另一位玩家加入房间…' : '对局已开始，等待首着'}
+                    {isWaitingPhase
+                      ? bothSeated
+                        ? '等待双方准备后开始'
+                        : '等待另一位玩家加入房间…'
+                      : '对局已开始，等待首着'}
                   </div>
                 ) : (
                   <div className="lan-moves-grid">
