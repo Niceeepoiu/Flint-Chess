@@ -919,6 +919,7 @@ export default function App() {
               <PlayView
                 playMode={playMode}
                 boardTheme={settings.boardTheme}
+                pieceStyle={settings.pieceStyle}
                 moveInputMode={settings.moveInputMode}
                 showEngineArrows={settings.showEngineArrows}
                 showOpponentTheme={settings.showOpponentTheme}

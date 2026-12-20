@@ -1,5 +1,5 @@
 import { Chess } from 'chess.js';
-import type { BoardThemeId, EndgameReason, PieceColor, PieceType } from '../types/chess';
+import type { BoardThemeId, EndgameReason, PieceColor, PieceStyleId, PieceType } from '../types/chess';
 
 export const LAN_LOBBY_PEER_ID = 'flint-chess-classroom-lobby';
 export const LAN_ROOM_PEER_PREFIX = 'flint-chess-room-';
@@ -174,7 +174,6 @@ export interface LanClockState {
 export interface LanRoomInfo {
   roomId: string;
   hostName: string;
-  hostBoardTheme?: BoardThemeId;
   playersCount: number;
   spectatorsCount: number;
   status: LanRoomStatus;
@@ -188,6 +187,7 @@ export interface LanMember {
   role: LanParticipantRole;
   color?: PieceColor;
   boardTheme?: BoardThemeId;
+  pieceStyle?: PieceStyleId;
 }
 
 export interface LanMoveRecord {
@@ -233,6 +233,8 @@ export interface LanRoomSnapshot {
   blackPeerId: string | null;
   whiteBoardTheme?: BoardThemeId;
   blackBoardTheme?: BoardThemeId;
+  whitePieceStyle?: PieceStyleId;
+  blackPieceStyle?: PieceStyleId;
   spectatorsCount: number;
   members: LanMember[];
   moves: LanMoveRecord[];
@@ -254,7 +256,14 @@ export type LobbyWireMessage =
   | { type: 'lobby:remove'; roomId: string };
 
 export type RoomWireMessage =
-  | { type: 'room:join'; peerId: string; name: string; role: LanParticipantRole; boardTheme?: BoardThemeId }
+  | {
+      type: 'room:join';
+      peerId: string;
+      name: string;
+      role: LanParticipantRole;
+      boardTheme?: BoardThemeId;
+      pieceStyle?: PieceStyleId;
+    }
   | {
       type: 'room:joined';
       selfPeerId: string;
@@ -273,7 +282,7 @@ export type RoomWireMessage =
   | { type: 'room:chat-msg'; message: LanChatMessage }
   | { type: 'room:draw-offer'; peerId: string }
   | { type: 'room:draw-response'; peerId: string; accepted: boolean }
-  | { type: 'room:theme'; peerId: string; boardTheme: BoardThemeId }
+  | { type: 'room:theme'; peerId: string; boardTheme?: BoardThemeId; pieceStyle?: PieceStyleId }
   | { type: 'room:update-config'; peerId: string; config: LanRoomConfig };
 
 export function getRoomPeerId(roomId: string): string {

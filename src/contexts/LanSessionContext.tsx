@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
-import type { BoardThemeId, PieceColor, PieceType } from '../types/chess';
+import type { BoardThemeId, PieceColor, PieceStyleId, PieceType } from '../types/chess';
 import {
   isValidRoomCode,
   type LanChatMessage,
@@ -72,7 +72,7 @@ interface LanSessionContextValue {
   createRoom: (config: LanRoomConfig, nameOverride?: string) => void;
   joinRoom: (roomId: string, role: LanParticipantRole, nameOverride?: string) => void;
   updateRoomConfig: (config: LanRoomConfig) => boolean;
-  syncBoardTheme: (theme: BoardThemeId) => void;
+  syncAppearance: (theme: BoardThemeId, pieceStyle: PieceStyleId) => void;
   leaveRoom: () => void;
   tryMove: (from: string, to: string, promotion?: PieceType) => boolean;
   resign: () => void;
@@ -100,6 +100,7 @@ export const LanSessionProvider: React.FC<{
   const [joiningRoom, setJoiningRoom] = useState<JoiningRoomState | null>(null);
   const joinTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const localBoardThemeRef = useRef<BoardThemeId>('lichess-brown');
+  const localPieceStyleRef = useRef<PieceStyleId>('cburnett');
   const loadingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [nickname, setNicknameState] = useState<string>(() => loadSavedNickname());
   const [roomSnapshot, setRoomSnapshot] = useState<LanRoomSnapshot | null>(null);
@@ -267,7 +268,8 @@ export const LanSessionProvider: React.FC<{
         },
         lobby.getRooms().map((r) => r.roomId),
         config,
-        localBoardThemeRef.current
+        localBoardThemeRef.current,
+        localPieceStyleRef.current
       );
       hostRef.current = host;
       host.start();
@@ -330,7 +332,8 @@ export const LanSessionProvider: React.FC<{
             leaveRoom();
           },
         },
-        localBoardThemeRef.current
+        localBoardThemeRef.current,
+        localPieceStyleRef.current
       );
       clientRef.current = client;
       client.start();
@@ -349,12 +352,13 @@ export const LanSessionProvider: React.FC<{
     return ok;
   }, []);
 
-  const syncBoardTheme = useCallback((theme: BoardThemeId) => {
+  const syncAppearance = useCallback((theme: BoardThemeId, pieceStyle: PieceStyleId) => {
     localBoardThemeRef.current = theme;
+    localPieceStyleRef.current = pieceStyle;
     if (hostRef.current) {
-      hostRef.current.setBoardThemeLocal(theme);
+      hostRef.current.setAppearanceLocal(theme, pieceStyle);
     } else if (clientRef.current) {
-      clientRef.current.setBoardTheme(theme);
+      clientRef.current.setAppearance(theme, pieceStyle);
     }
   }, []);
 
@@ -430,7 +434,7 @@ export const LanSessionProvider: React.FC<{
         createRoom,
         joinRoom,
         updateRoomConfig,
-        syncBoardTheme,
+        syncAppearance,
         leaveRoom,
         tryMove,
         resign,

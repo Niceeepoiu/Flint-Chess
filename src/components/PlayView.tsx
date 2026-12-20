@@ -34,6 +34,7 @@ import type {
   MoveReviewData,
   ParsedMove,
   PieceColor,
+  PieceStyleId,
   PieceType,
   PositionAnalysis,
 } from '../types/chess';
@@ -72,15 +73,18 @@ import {
 import { type LobbyConnectionState } from '../utils/lanLobby';
 import { useLanSession } from '../contexts/LanSessionContext';
 import { ChessBoard } from './ChessBoard';
+import { preloadPieceStyle } from './ChessPieces';
 import { EndgameKingBadge } from './EndgameKingBadge';
 import { EvalBar } from './EvalBar';
 import { MoveList } from './MoveList';
+import { OpponentThemeSweepOverlay } from './OpponentThemeSweepOverlay';
 import { PlayerBar } from './PlayerBar';
 import type { PlayMode } from './PlaceholderPage';
 
 interface PlayViewProps {
   playMode: PlayMode;
   boardTheme: BoardThemeId;
+  pieceStyle: PieceStyleId;
   moveInputMode: MoveInputMode;
   showEngineArrows: boolean;
   showOpponentTheme: boolean;
@@ -96,6 +100,45 @@ const AI_LEVELS: Record<AiLevelId, { label: string; depth: number; eloHint: stri
   medium: { label: '进阶', depth: 8, eloHint: '~1450' },
   hard: { label: '大师', depth: 12, eloHint: '~2000' },
 };
+
+const AI_OPPONENT_APPEARANCE: Record<
+  AiLevelId,
+  { boardTheme: BoardThemeId; pieceStyle: PieceStyleId }
+> = {
+  easy: { boardTheme: 'soft-walnut', pieceStyle: 'alpha' },
+  medium: { boardTheme: 'forest-green', pieceStyle: 'merida' },
+  hard: { boardTheme: 'slate-blue', pieceStyle: 'cburnett' },
+};
+
+function resolveAiOpponentAppearance(
+  level: AiLevelId,
+  localBoardTheme: BoardThemeId,
+  localPieceStyle: PieceStyleId
+): { boardTheme: BoardThemeId; pieceStyle: PieceStyleId } {
+  const base = AI_OPPONENT_APPEARANCE[level];
+  return {
+    boardTheme:
+      base.boardTheme === localBoardTheme
+        ? localBoardTheme === 'forest-green'
+          ? 'slate-blue'
+          : 'forest-green'
+        : base.boardTheme,
+    pieceStyle:
+      base.pieceStyle === localPieceStyle
+        ? localPieceStyle === 'merida'
+          ? 'alpha'
+          : 'merida'
+        : base.pieceStyle,
+  };
+}
+
+interface ActiveOpeningSweep {
+  key: string;
+  fen: string;
+  flipped: boolean;
+  boardTheme: BoardThemeId;
+  pieceStyle: PieceStyleId;
+}
 
 const LOBBY_STATE_LABELS: Record<LobbyConnectionState, string> = {
   connecting: '正在连接大厅…',
@@ -190,6 +233,7 @@ function buildParsedMovesFromLan(moves: {
 export const PlayView: React.FC<PlayViewProps> = ({
   playMode,
   boardTheme,
+  pieceStyle,
   moveInputMode,
   showEngineArrows,
   showOpponentTheme,
@@ -247,7 +291,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     createRoom,
     joinRoom,
     updateRoomConfig,
-    syncBoardTheme,
+    syncAppearance,
     leaveRoom,
     tryMove,
     resign,
@@ -284,6 +328,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [spectatorReviewByPly, setSpectatorReviewByPly] = useState<Record<number, MoveReviewData>>({});
   const lastSpectatorGameIdRef = useRef<string | null>(null);
 
+  // Opening-moment opponent theme sweep state (strictly transient; unmounted on finish)
+  const [aiSweep, setAiSweep] = useState<ActiveOpeningSweep | null>(null);
+  const [lanSweep, setLanSweep] = useState<ActiveOpeningSweep | null>(null);
+  const playedLanSweepGameIdsRef = useRef<Set<string>>(new Set());
+
   // Lazily start lobby when user visits LAN PK tab; NEVER tear down on tab/page switch!
   useEffect(() => {
     if (playMode === 'lan') {
@@ -291,10 +340,57 @@ export const PlayView: React.FC<PlayViewProps> = ({
     }
   }, [playMode, ensureLobbyStarted]);
 
-  // Keep local board theme synced with LAN host/client peers
+  // Keep local board theme & piece style synced with LAN host/client peers
   useEffect(() => {
-    syncBoardTheme(boardTheme);
-  }, [boardTheme, syncBoardTheme]);
+    syncAppearance(boardTheme, pieceStyle);
+  }, [boardTheme, pieceStyle, syncAppearance]);
+
+  // Preload AI opponent's piece style when opening sweep feature is enabled
+  useEffect(() => {
+    if (playMode === 'ai' && showOpponentTheme) {
+      const opp = resolveAiOpponentAppearance(aiLevel, boardTheme, pieceStyle);
+      preloadPieceStyle(opp.pieceStyle);
+    }
+  }, [playMode, showOpponentTheme, aiLevel, boardTheme, pieceStyle]);
+
+  // Clear active sweeps immediately if user disables showOpponentTheme
+  useEffect(() => {
+    if (!showOpponentTheme) {
+      setAiSweep(null);
+      setLanSweep(null);
+    }
+  }, [showOpponentTheme]);
+
+  // Trigger LAN opening sweep strictly once per game right when match begins
+  useEffect(() => {
+    if (!roomSnapshot) {
+      setLanSweep(null);
+      return;
+    }
+    if (!showOpponentTheme || !selfInfo || selfInfo.role === 'spectator' || !selfInfo.color) {
+      return;
+    }
+    if (roomSnapshot.status !== 'playing' || roomSnapshot.moves.length > 0 || roomSnapshot.resultText) {
+      return;
+    }
+    const oppTheme =
+      selfInfo.color === 'w' ? roomSnapshot.blackBoardTheme : roomSnapshot.whiteBoardTheme;
+    const oppPieceStyle =
+      selfInfo.color === 'w' ? roomSnapshot.blackPieceStyle : roomSnapshot.whitePieceStyle;
+    if (oppPieceStyle) {
+      preloadPieceStyle(oppPieceStyle);
+    }
+    if (oppTheme && oppPieceStyle && !playedLanSweepGameIdsRef.current.has(roomSnapshot.gameId)) {
+      playedLanSweepGameIdsRef.current.add(roomSnapshot.gameId);
+      setLanSweep({
+        key: roomSnapshot.gameId,
+        fen: roomSnapshot.fen,
+        flipped: selfInfo.color === 'b',
+        boardTheme: oppTheme,
+        pieceStyle: oppPieceStyle,
+      });
+    }
+  }, [roomSnapshot, selfInfo, showOpponentTheme]);
 
   // Sync retry nickname input whenever duplicate conflict modal opens
   useEffect(() => {
@@ -388,6 +484,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setAiEndgameReason(null);
       setAiThinking(false);
       setAiStarted(false);
+      setAiSweep(null);
       setAiWhiteMs(makeInitialAiMs(nextTc, nextCustom));
       setAiBlackMs(makeInitialAiMs(nextTc, nextCustom));
       aiLastTickRef.current = null;
@@ -406,8 +503,21 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setAiResultCode('*');
     setAiEndgameReason(null);
     aiLastTickRef.current = tcOpt.unlimited ? null : Date.now();
+    if (showOpponentTheme) {
+      const opp = resolveAiOpponentAppearance(aiLevel, boardTheme, pieceStyle);
+      preloadPieceStyle(opp.pieceStyle);
+      setAiSweep({
+        key: `ai-${aiGameKey}-${Date.now()}`,
+        fen: aiChessRef.current.fen(),
+        flipped: aiPlayerColor === 'b',
+        boardTheme: opp.boardTheme,
+        pieceStyle: opp.pieceStyle,
+      });
+    } else {
+      setAiSweep(null);
+    }
     setAiStarted(true);
-  }, [aiTimeControl, aiCustomSpec]);
+  }, [aiTimeControl, aiCustomSpec, showOpponentTheme, aiLevel, boardTheme, pieceStyle, aiGameKey, aiPlayerColor]);
 
   // AI countdown timer (runs strictly after aiStarted === true!)
   useEffect(() => {
@@ -991,6 +1101,16 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 endgameOutcome={aiEndgameOutcome}
                 onMove={handleAiBoardMove}
               />
+              {showOpponentTheme && aiSweep && (
+                <OpponentThemeSweepOverlay
+                  key={aiSweep.key}
+                  fen={aiSweep.fen}
+                  flipped={aiSweep.flipped}
+                  opponentBoardTheme={aiSweep.boardTheme}
+                  opponentPieceStyle={aiSweep.pieceStyle}
+                  onComplete={() => setAiSweep(null)}
+                />
+              )}
             </div>
 
             <PlayerBar
@@ -1233,16 +1353,6 @@ export const PlayView: React.FC<PlayViewProps> = ({
       roomSnapshot.resultCode,
       roomSnapshot.resultReason ?? null
     );
-    const opponentThemeId =
-      !isSpectator && selfInfo.color
-        ? selfInfo.color === 'w'
-          ? roomSnapshot.blackBoardTheme
-          : roomSnapshot.whiteBoardTheme
-        : undefined;
-    const showOpeningThemeBanner =
-      !isSpectator && isPreGame && roomSnapshot.status === 'playing' && Boolean(opponentThemeId);
-    const previewThemeId: BoardThemeId =
-      showOpponentTheme && opponentThemeId ? opponentThemeId : boardTheme;
 
     // Compute smooth live remaining clock values without mutating snapshot
     const elapsedSinceTick =
@@ -1444,6 +1554,16 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   endgameOutcome={lanEndgameOutcome}
                   onMove={tryMove}
                 />
+                {showOpponentTheme && lanSweep && (
+                  <OpponentThemeSweepOverlay
+                    key={lanSweep.key}
+                    fen={lanSweep.fen}
+                    flipped={lanSweep.flipped}
+                    opponentBoardTheme={lanSweep.boardTheme}
+                    opponentPieceStyle={lanSweep.pieceStyle}
+                    onComplete={() => setLanSweep(null)}
+                  />
+                )}
               </div>
             </div>
 
@@ -1496,20 +1616,6 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 </span>
               )}
             </div>
-
-            {showOpeningThemeBanner && (
-              <div className="lan-opening-theme-banner" data-testid="lan-opponent-theme-banner">
-                <div className="lan-opening-theme-info">
-                  <MiniBoardPreview themeId={previewThemeId} compact />
-                  <span>
-                    {showOpponentTheme ? '对手棋盘主题' : '当前棋盘主题'}：
-                    <span className="lan-opening-theme-name">
-                      {BOARD_THEMES[previewThemeId].name}
-                    </span>
-                  </span>
-                </div>
-              </div>
-            )}
 
             {/* Non-blocking draw offer banner */}
             {incomingDrawOffer && (
@@ -1793,8 +1899,6 @@ export const PlayView: React.FC<PlayViewProps> = ({
             <div className="lan-room-grid" data-testid="lan-room-list">
               {lobbyRooms.map((room) => {
                 const isFull = room.playersCount >= 2;
-                const roomPreviewTheme: BoardThemeId =
-                  showOpponentTheme && room.hostBoardTheme ? room.hostBoardTheme : boardTheme;
                 const isJoiningPlay =
                   joiningRoom?.roomId === room.roomId && joiningRoom.role === 'player';
                 const isJoiningWatch =
@@ -1817,7 +1921,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     </div>
 
                     <div className="lan-room-host-row">
-                      <MiniBoardPreview themeId={roomPreviewTheme} />
+                      <MiniBoardPreview themeId={boardTheme} />
                       <div className="lan-room-host">{room.hostName}</div>
                     </div>
 

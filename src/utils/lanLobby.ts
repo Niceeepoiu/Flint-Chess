@@ -1,6 +1,6 @@
 import Peer, { type DataConnection } from 'peerjs';
 import { Chess } from 'chess.js';
-import type { BoardThemeId, EndgameReason, PieceColor, PieceType } from '../types/chess';
+import type { BoardThemeId, EndgameReason, PieceColor, PieceStyleId, PieceType } from '../types/chess';
 import {
   DEFAULT_LAN_ROOM_CONFIG,
   LAN_HEARTBEAT_MS,
@@ -351,6 +351,7 @@ export class FlintLanRoomHost {
   private selfPeerId = '';
   private hostName: string;
   private hostBoardTheme: BoardThemeId;
+  private hostPieceStyle: PieceStyleId;
   private lobby: FlintLanLobby;
   private callbacks: RoomSessionCallbacks;
   private chess = new Chess();
@@ -376,11 +377,13 @@ export class FlintLanRoomHost {
     callbacks: RoomSessionCallbacks,
     existingRoomIds: string[] = [],
     config: LanRoomConfig = DEFAULT_LAN_ROOM_CONFIG,
-    hostBoardTheme: BoardThemeId = 'lichess-brown'
+    hostBoardTheme: BoardThemeId = 'lichess-brown',
+    hostPieceStyle: PieceStyleId = 'cburnett'
   ) {
     this.roomId = generateRoomCode(existingRoomIds);
     this.hostName = normalizeNickname(hostName, '房主');
     this.hostBoardTheme = hostBoardTheme;
+    this.hostPieceStyle = hostPieceStyle;
     this.lobby = lobby;
     this.callbacks = callbacks;
     this.config = { ...config };
@@ -406,6 +409,7 @@ export class FlintLanRoomHost {
         role: 'player',
         color: 'w',
         boardTheme: this.hostBoardTheme,
+        pieceStyle: this.hostPieceStyle,
       });
       this.callbacks.onSelfInfo({
         peerId: id,
@@ -428,7 +432,14 @@ export class FlintLanRoomHost {
         if (!msg || typeof msg !== 'object') return;
 
         if (msg.type === 'room:join') {
-          const result = this.handleJoin(conn, msg.peerId, msg.name, msg.role, msg.boardTheme);
+          const result = this.handleJoin(
+            conn,
+            msg.peerId,
+            msg.name,
+            msg.role,
+            msg.boardTheme,
+            msg.pieceStyle
+          );
           if (result) {
             boundPeerId = result;
           }
@@ -445,7 +456,7 @@ export class FlintLanRoomHost {
         } else if (msg.type === 'room:draw-response') {
           this.handleDrawResponse(msg.peerId, msg.accepted);
         } else if (msg.type === 'room:theme') {
-          this.handleThemeUpdate(msg.peerId, msg.boardTheme);
+          this.handleThemeUpdate(msg.peerId, msg.boardTheme, msg.pieceStyle);
         } else if (msg.type === 'room:update-config') {
           if (msg.peerId === this.selfPeerId) {
             this.updateConfigLocal(msg.config);
@@ -500,12 +511,12 @@ export class FlintLanRoomHost {
     this.handleDrawResponse(this.selfPeerId, accepted);
   }
 
-  public setBoardThemeLocal(boardTheme: BoardThemeId): void {
+  public setAppearanceLocal(boardTheme: BoardThemeId, pieceStyle: PieceStyleId): void {
     this.hostBoardTheme = boardTheme;
+    this.hostPieceStyle = pieceStyle;
     if (this.selfPeerId) {
-      this.handleThemeUpdate(this.selfPeerId, boardTheme);
+      this.handleThemeUpdate(this.selfPeerId, boardTheme, pieceStyle);
     }
-    this.publishHeartbeat();
   }
 
   public updateConfigLocal(nextConfig: LanRoomConfig): boolean {
@@ -592,6 +603,8 @@ export class FlintLanRoomHost {
       blackPeerId: black?.peerId ?? null,
       whiteBoardTheme: white?.boardTheme,
       blackBoardTheme: black?.boardTheme,
+      whitePieceStyle: white?.pieceStyle,
+      blackPieceStyle: black?.pieceStyle,
       spectatorsCount: this.getSpectatorsCount(),
       members: Array.from(this.members.values()),
       moves: this.moves,
@@ -611,7 +624,6 @@ export class FlintLanRoomHost {
     this.lobby.publishRoom({
       roomId: this.roomId,
       hostName: this.hostName,
-      hostBoardTheme: this.hostBoardTheme,
       playersCount: players.length,
       spectatorsCount: this.getSpectatorsCount(),
       status: players.length >= 2 ? 'playing' : 'waiting',
@@ -677,14 +689,31 @@ export class FlintLanRoomHost {
     }
   }
 
-  private handleThemeUpdate(peerId: string, boardTheme: BoardThemeId): void {
+  private handleThemeUpdate(
+    peerId: string,
+    boardTheme?: BoardThemeId,
+    pieceStyle?: PieceStyleId
+  ): void {
     const member = this.members.get(peerId);
-    if (!member || member.boardTheme === boardTheme) return;
-    member.boardTheme = boardTheme;
-    if (peerId === this.selfPeerId) {
-      this.hostBoardTheme = boardTheme;
+    if (!member) return;
+    let changed = false;
+    if (boardTheme && member.boardTheme !== boardTheme) {
+      member.boardTheme = boardTheme;
+      if (peerId === this.selfPeerId) {
+        this.hostBoardTheme = boardTheme;
+      }
+      changed = true;
     }
-    this.broadcastState(false);
+    if (pieceStyle && member.pieceStyle !== pieceStyle) {
+      member.pieceStyle = pieceStyle;
+      if (peerId === this.selfPeerId) {
+        this.hostPieceStyle = pieceStyle;
+      }
+      changed = true;
+    }
+    if (changed) {
+      this.broadcastState(false);
+    }
   }
 
   private handleJoin(
@@ -692,7 +721,8 @@ export class FlintLanRoomHost {
     peerId: string,
     requestedName: string,
     requestedRole: LanParticipantRole,
-    boardTheme?: BoardThemeId
+    boardTheme?: BoardThemeId,
+    pieceStyle?: PieceStyleId
   ): string | null {
     if (!peerId || typeof peerId !== 'string') {
       this.send(conn, { type: 'room:error', code: 'invalid', message: '无效的身份标识' });
@@ -751,7 +781,7 @@ export class FlintLanRoomHost {
       return null;
     }
 
-    this.members.set(peerId, { peerId, name: finalName, role, color, boardTheme });
+    this.members.set(peerId, { peerId, name: finalName, role, color, boardTheme, pieceStyle });
     this.connections.set(peerId, conn);
 
     const selfSnap = this.buildSnapshotForRole(role);
@@ -964,6 +994,7 @@ export class FlintLanRoomClient {
   private name: string;
   private role: LanParticipantRole;
   private boardTheme?: BoardThemeId;
+  private pieceStyle?: PieceStyleId;
   private callbacks: RoomSessionCallbacks;
   private destroyed = false;
 
@@ -972,13 +1003,15 @@ export class FlintLanRoomClient {
     name: string,
     role: LanParticipantRole,
     callbacks: RoomSessionCallbacks,
-    boardTheme?: BoardThemeId
+    boardTheme?: BoardThemeId,
+    pieceStyle?: PieceStyleId
   ) {
     this.roomId = roomId.trim();
     this.name = normalizeNickname(name, role === 'spectator' ? '观众' : '棋手');
     this.role = role;
     this.callbacks = callbacks;
     this.boardTheme = boardTheme;
+    this.pieceStyle = pieceStyle;
   }
 
   public start(): void {
@@ -1004,6 +1037,7 @@ export class FlintLanRoomClient {
           name: this.name,
           role: this.role,
           boardTheme: this.boardTheme,
+          pieceStyle: this.pieceStyle,
         });
       });
 
@@ -1076,9 +1110,10 @@ export class FlintLanRoomClient {
     this.send({ type: 'room:chat', peerId: this.selfPeerId, text });
   }
 
-  public setBoardTheme(boardTheme: BoardThemeId): void {
+  public setAppearance(boardTheme: BoardThemeId, pieceStyle: PieceStyleId): void {
     this.boardTheme = boardTheme;
-    this.send({ type: 'room:theme', peerId: this.selfPeerId, boardTheme });
+    this.pieceStyle = pieceStyle;
+    this.send({ type: 'room:theme', peerId: this.selfPeerId, boardTheme, pieceStyle });
   }
 
   public destroy(): void {
