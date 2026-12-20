@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import {
+  ArrowLeftRight,
   Check,
   ChevronDown,
   ChevronUp,
@@ -41,12 +42,18 @@ import type {
   PositionAnalysis,
 } from '../types/chess';
 import {
+  AI_ELO_MAX,
+  AI_ELO_MIN,
+  AI_ELO_PRESETS,
+  DEFAULT_AI_ELO,
+  clampAiElo,
   classifyMove,
   computeMaterialFromFen,
   countLegalMoves,
   formatEvalScore,
   getBotThinkDelayMs,
   isMaterialSacrifice,
+  mapEloToStockfishOptions,
   uciListToSan,
 } from '../utils/chessLogic';
 import { sharedStockfish } from '../utils/stockfishEngine';
@@ -67,10 +74,12 @@ import {
   clampCustomTime,
   filterVisibleChatMessages,
   formatClockMs,
+  formatColorModeLabel,
   formatTimeControlLabel,
   getDeterministicRoomIcon,
   getTimeControlOption,
   type CustomTimeControl,
+  type LanColorMode,
   type LanGamePhase,
   type LanParticipantRole,
   type LanRoomConfig,
@@ -99,14 +108,6 @@ interface PlayViewProps {
   onOpenReviewWithPgn: (pgn: string, title: string) => void;
   onNotify: (text: string, type?: 'error' | 'success' | 'info') => void;
 }
-
-type AiLevelId = 'easy' | 'medium' | 'hard';
-
-const AI_LEVELS: Record<AiLevelId, { label: string; depth: number; eloHint: string }> = {
-  easy: { label: '入门', depth: 4, eloHint: '~900' },
-  medium: { label: '进阶', depth: 8, eloHint: '~1450' },
-  hard: { label: '大师', depth: 12, eloHint: '~2000' },
-};
 
 const ROOM_ICON_PIECE_LABELS: Record<PieceType, string> = {
   k: '王',
@@ -144,8 +145,6 @@ const LOBBY_STATE_LABELS: Record<LobbyConnectionState, string> = {
   connected: '大厅已连接',
   offline: '离线模式（可用房间号直连）',
 };
-
-const AI_TIME_PRESETS: TimeControlId[] = ['3+0', '3+2', '5+0', '10+0', '15+10', 'unlimited', 'custom'];
 
 function makeInitialAiMs(tc: TimeControlId, custom?: CustomTimeControl): number {
   const opt = getTimeControlOption(tc, custom);
@@ -233,7 +232,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
   onNotify,
 }) => {
   // ======================= AI GAME STATE =======================
-  const [aiLevel, setAiLevel] = useState<AiLevelId>('medium');
+  const [aiElo, setAiElo] = useState<number>(DEFAULT_AI_ELO);
+  const [aiEloInput, setAiEloInput] = useState<string>(String(DEFAULT_AI_ELO));
   const [aiPlayerColor, setAiPlayerColor] = useState<PieceColor>('w');
   const [aiTimeControl, setAiTimeControl] = useState<TimeControlId>('10+0');
   const [aiCustomMinInput, setAiCustomMinInput] = useState(String(DEFAULT_CUSTOM_MINUTES));
@@ -300,10 +300,13 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setReady,
     resign,
     resetGame,
+    respondReset,
     offerDraw,
     respondDraw,
     offerTakeback,
     respondTakeback,
+    offerSwap,
+    respondSwap,
     sendChat,
   } = useLanSession();
 
@@ -380,14 +383,20 @@ export const PlayView: React.FC<PlayViewProps> = ({
     const nextPhase = roomSnapshot.gamePhase;
     lastLanPhaseByGameRef.current.set(gameId, nextPhase);
 
-    if (!selfInfo || selfInfo.role === 'spectator' || !selfInfo.color) {
+    if (!selfInfo || selfInfo.role === 'spectator') {
+      return;
+    }
+
+    const selfMember = roomSnapshot.members.find((m) => m.peerId === selfInfo.peerId);
+    const effectiveColor = selfMember?.color ?? selfInfo.color;
+    if (!effectiveColor) {
       return;
     }
 
     const oppTheme =
-      selfInfo.color === 'w' ? roomSnapshot.blackBoardTheme : roomSnapshot.whiteBoardTheme;
+      effectiveColor === 'w' ? roomSnapshot.blackBoardTheme : roomSnapshot.whiteBoardTheme;
     const oppPieceStyle =
-      selfInfo.color === 'w' ? roomSnapshot.blackPieceStyle : roomSnapshot.whitePieceStyle;
+      effectiveColor === 'w' ? roomSnapshot.blackPieceStyle : roomSnapshot.whitePieceStyle;
 
     if (showOpponentTheme && oppPieceStyle) {
       preloadPieceStyle(oppPieceStyle);
@@ -416,7 +425,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setLanSweep({
         key: `${roomSnapshot.roomId}-${gameId}`,
         fen: roomSnapshot.fen,
-        flipped: selfInfo.color === 'b',
+        flipped: effectiveColor === 'b',
         boardTheme: resolvedOppTheme,
         pieceStyle: resolvedOppPieceStyle,
       });
@@ -506,13 +515,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
   // Reset AI board to "Ready" state — NEVER auto-starts Stockfish until user clicks 开始对局!
   const resetAiToReady = useCallback(
-    (opts?: { color?: PieceColor; level?: AiLevelId; timeControl?: TimeControlId; custom?: CustomTimeControl }) => {
+    (opts?: { color?: PieceColor; elo?: number; timeControl?: TimeControlId; custom?: CustomTimeControl }) => {
       clearAiDelayTimer();
       aiSessionRef.current++;
       const nextTc = opts?.timeControl ?? aiTimeControl;
       const nextCustom = opts?.custom ?? aiCustomSpec;
       if (opts?.color) setAiPlayerColor(opts.color);
-      if (opts?.level) setAiLevel(opts.level);
+      if (opts?.elo !== undefined) {
+        const clamped = clampAiElo(opts.elo);
+        setAiElo(clamped);
+        setAiEloInput(String(clamped));
+      }
       if (opts?.timeControl) setAiTimeControl(opts.timeControl);
       const fresh = new Chess();
       aiChessRef.current = fresh;
@@ -610,10 +623,16 @@ export const PlayView: React.FC<PlayViewProps> = ({
     const currentMoveCount = chess.history().length;
     setAiThinking(true);
     const fenToSearch = chess.fen();
-    const depth = AI_LEVELS[aiLevel].depth;
+    const strength = mapEloToStockfishOptions(aiElo);
 
     sharedStockfish
-      .analyzePosition(fenToSearch, { depth, multiPv: 1 })
+      .analyzePosition(fenToSearch, {
+        depth: strength.depth,
+        multiPv: 1,
+        limitStrength: strength.limitStrength,
+        uciElo: strength.uciElo,
+        skillLevel: strength.skillLevel,
+      })
       .then((res) => {
         if (aiSessionRef.current !== sessionId) return;
         const bestUci = res.bestMoveUci || res.lines[0]?.pvUci[0];
@@ -638,7 +657,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           // ignore probe errors
         }
 
-        const targetDelayMs = getBotThinkDelayMs(aiLevel, {
+        const targetDelayMs = getBotThinkDelayMs(aiElo, {
           isCapture,
           isCheck,
           moveCount: currentMoveCount,
@@ -668,7 +687,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
         aiSessionRef.current++;
       }
     };
-  }, [playMode, aiStarted, aiFen, aiPlayerColor, aiLevel, aiResultText, applyAiMoveUpdate, clearAiDelayTimer]);
+  }, [playMode, aiStarted, aiFen, aiPlayerColor, aiElo, aiResultText, applyAiMoveUpdate, clearAiDelayTimer]);
 
   const handleAiUndo = useCallback(() => {
     if (!aiStarted || aiResultText || aiMoves.length === 0 || !aiUndoAvailable) return;
@@ -828,14 +847,15 @@ export const PlayView: React.FC<PlayViewProps> = ({
   };
 
   const handleOpenAiReview = () => {
-    const aiName = `Stockfish (${AI_LEVELS[aiLevel].label})`;
+    const aiName = `Stockfish (${aiElo})`;
     const white = aiPlayerColor === 'w' ? '我方' : aiName;
     const black = aiPlayerColor === 'b' ? '我方' : aiName;
     const pgn = buildPgnFromMoves({
-      event: `Flint Chess 人机对战 (${AI_LEVELS[aiLevel].label})`,
+      event: `Flint Chess 人机对战 (ELO ${aiElo})`,
       white,
       black,
       result: aiResultCode,
+      terminationReason: aiEndgameReason,
       timeControl: aiTimeControl,
       customMinutes: aiCustomSpec.customMinutes,
       customIncrementSec: aiCustomSpec.customIncrementSec,
@@ -851,6 +871,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       white: roomSnapshot.whiteName,
       black: roomSnapshot.blackName,
       result: roomSnapshot.resultCode,
+      terminationReason: roomSnapshot.resultReason ?? null,
       timeControl: roomSnapshot.config.timeControl,
       customMinutes: roomSnapshot.config.customMinutes,
       customIncrementSec: roomSnapshot.config.customIncrementSec,
@@ -1034,6 +1055,35 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 </label>
               </div>
             )}
+          </div>
+
+          <div className="lan-config-section" data-testid="lan-color-mode-section">
+            <span className="lan-field-label">执棋颜色</span>
+            <div className="play-seg-row" role="group" aria-label="执棋颜色分配">
+              {(
+                [
+                  { id: 'random', label: '随机' },
+                  { id: 'white', label: '白棋' },
+                  { id: 'black', label: '黑棋' },
+                ] as Array<{ id: LanColorMode; label: string }>
+              ).map((opt) => {
+                const active = (roomConfigDraft.colorMode ?? 'random') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`create-color-${opt.id}`}
+                    aria-pressed={active}
+                    className={`play-seg-btn ${active ? 'is-active' : ''}`}
+                    onClick={() =>
+                      setRoomConfigDraft((prev) => ({ ...prev, colorMode: opt.id }))
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="lan-config-switches">
@@ -1272,7 +1322,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     const topColor: PieceColor = flipped ? 'w' : 'b';
     const bottomColor: PieceColor = flipped ? 'b' : 'w';
     const turn = (aiFen.split(' ')[1] as PieceColor) || 'w';
-    const aiName = `Stockfish (${AI_LEVELS[aiLevel].label})`;
+    const aiName = 'Stockfish';
     const tcOpt = getTimeControlOption(aiTimeControl, aiCustomSpec);
     const whiteClockText = formatClockMs(aiWhiteMs, tcOpt.unlimited);
     const blackClockText = formatClockMs(aiBlackMs, tcOpt.unlimited);
@@ -1286,7 +1336,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           <div className="play-board-col">
             <PlayerBar
               name={topColor === aiPlayerColor ? '我方' : aiName}
-              elo={topColor === aiPlayerColor ? '—' : AI_LEVELS[aiLevel].eloHint}
+              elo={topColor === aiPlayerColor ? '—' : String(aiElo)}
               color={topColor}
               capturedPieces={topColor === 'w' ? aiMaterial.whiteCaptured : aiMaterial.blackCaptured}
               materialAdvantage={topColor === 'w' ? aiMaterial.whiteAdvantage : -aiMaterial.whiteAdvantage}
@@ -1311,7 +1361,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
             <PlayerBar
               name={bottomColor === aiPlayerColor ? '我方' : aiName}
-              elo={bottomColor === aiPlayerColor ? '—' : AI_LEVELS[aiLevel].eloHint}
+              elo={bottomColor === aiPlayerColor ? '—' : String(aiElo)}
               color={bottomColor}
               capturedPieces={bottomColor === 'w' ? aiMaterial.whiteCaptured : aiMaterial.blackCaptured}
               materialAdvantage={bottomColor === 'w' ? aiMaterial.whiteAdvantage : -aiMaterial.whiteAdvantage}
@@ -1340,17 +1390,55 @@ export const PlayView: React.FC<PlayViewProps> = ({
             </div>
 
             <div className="play-control-group">
-              <label className="play-control-label">难度</label>
-              <div className="play-seg-row">
-                {(Object.keys(AI_LEVELS) as AiLevelId[]).map((lv) => (
+              <div className="play-elo-header">
+                <label htmlFor="ai-elo-input" className="play-control-label">
+                  目标 ELO
+                </label>
+                <input
+                  id="ai-elo-input"
+                  data-testid="ai-elo-input"
+                  type="number"
+                  min={AI_ELO_MIN}
+                  max={AI_ELO_MAX}
+                  step={25}
+                  value={aiEloInput}
+                  className="lan-input play-elo-input tabular-nums"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setAiEloInput(val);
+                    const num = Number(val);
+                    if (val !== '' && Number.isFinite(num) && num >= AI_ELO_MIN && num <= AI_ELO_MAX) {
+                      resetAiToReady({ elo: num });
+                    }
+                  }}
+                  onBlur={() => {
+                    const clamped = clampAiElo(aiEloInput === '' ? aiElo : Number(aiEloInput));
+                    resetAiToReady({ elo: clamped });
+                  }}
+                />
+              </div>
+              <input
+                type="range"
+                aria-label="调整 Stockfish ELO"
+                data-testid="ai-elo-slider"
+                min={AI_ELO_MIN}
+                max={AI_ELO_MAX}
+                step={25}
+                value={aiElo}
+                className="play-elo-slider"
+                onChange={(e) => resetAiToReady({ elo: Number(e.target.value) })}
+              />
+              <div className="play-elo-presets" role="group" aria-label="ELO 快捷档位">
+                {AI_ELO_PRESETS.map((preset) => (
                   <button
-                    key={lv}
+                    key={preset}
                     type="button"
-                    aria-pressed={aiLevel === lv}
-                    className={`play-seg-btn ${aiLevel === lv ? 'is-active' : ''}`}
-                    onClick={() => resetAiToReady({ level: lv })}
+                    data-testid={`ai-elo-preset-${preset}`}
+                    aria-pressed={aiElo === preset}
+                    className={`play-elo-chip tabular-nums ${aiElo === preset ? 'is-active' : ''}`}
+                    onClick={() => resetAiToReady({ elo: preset })}
                   >
-                    {AI_LEVELS[lv].label}
+                    {preset}
                   </button>
                 ))}
               </div>
@@ -1358,18 +1446,29 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
             <div className="play-control-group">
               <label className="play-control-label">时间控制</label>
-              <div className="play-tc-compact-grid">
-                {AI_TIME_PRESETS.map((tc) => (
-                  <button
-                    key={tc}
-                    type="button"
-                    data-testid={`ai-tc-${tc}`}
-                    aria-pressed={aiTimeControl === tc}
-                    className={`play-tc-chip ${tc === 'custom' ? 'play-tc-chip-wide' : ''} ${aiTimeControl === tc ? 'is-active' : ''}`}
-                    onClick={() => resetAiToReady({ timeControl: tc })}
-                  >
-                    {TIME_CONTROLS[tc].label}
-                  </button>
+              <div className="lan-tc-groups" data-testid="ai-tc-groups">
+                {TIME_CONTROL_CATEGORIES.map((cat) => (
+                  <div key={cat.id} className="lan-tc-group">
+                    <span className="lan-tc-cat-label">{cat.label}</span>
+                    <div className="lan-tc-btn-row">
+                      {cat.items.map((tcId) => {
+                        const opt = TIME_CONTROLS[tcId];
+                        const active = aiTimeControl === tcId;
+                        return (
+                          <button
+                            key={tcId}
+                            type="button"
+                            data-testid={`ai-tc-${tcId}`}
+                            aria-pressed={active}
+                            className={`play-tc-chip ${active ? 'is-active' : ''}`}
+                            onClick={() => resetAiToReady({ timeControl: tcId })}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 ))}
               </div>
               {aiTimeControl === 'custom' && (
@@ -1467,11 +1566,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 <>
                   <button
                     type="button"
+                    data-testid="ai-restart-btn"
                     className="lan-btn lan-btn-primary"
                     onClick={() => resetAiToReady()}
                   >
                     <RotateCcw size={14} aria-hidden="true" />
-                    <span>重新开局</span>
+                    <span>重新开始</span>
                   </button>
                   <button
                     type="button"
@@ -1543,14 +1643,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
   // ======================= RENDER: LAN IN-ROOM VIEW =======================
   if (roomSnapshot && selfInfo) {
     const isSpectator = selfInfo.role === 'spectator';
-    const flipped = selfInfo.role === 'player' && selfInfo.color === 'b';
+    const colorsRevealed = roomSnapshot.colorsRevealed !== false;
+    const isPlayingPhase = roomSnapshot.gamePhase === 'playing';
+    const isWaitingPhase = roomSnapshot.gamePhase === 'waiting';
+    const hideColorsNow = isWaitingPhase && !colorsRevealed;
+    const flipped = !hideColorsNow && selfInfo.role === 'player' && selfInfo.color === 'b';
     const topColor: PieceColor = flipped ? 'w' : 'b';
     const bottomColor: PieceColor = flipped ? 'b' : 'w';
     const turn = (roomSnapshot.fen.split(' ')[1] as PieceColor) || 'w';
     const lastLanMove = roomSnapshot.moves.length > 0 ? roomSnapshot.moves[roomSnapshot.moves.length - 1] : null;
+    const seatedPlayers = roomSnapshot.members.filter((m) => m.role === 'player');
     const bothSeated = Boolean(roomSnapshot.whitePeerId && roomSnapshot.blackPeerId);
-    const isPlayingPhase = roomSnapshot.gamePhase === 'playing';
-    const isWaitingPhase = roomSnapshot.gamePhase === 'waiting';
     const myReady =
       !isSpectator && selfInfo.color
         ? selfInfo.color === 'w'
@@ -1617,8 +1720,47 @@ export const PlayView: React.FC<PlayViewProps> = ({
       !isSpectator &&
       !roomSnapshot.resultText &&
       roomSnapshot.takebackOffer?.fromPeerId === selfInfo.peerId;
+    const incomingResetOffer =
+      !isSpectator &&
+      !roomSnapshot.resultText &&
+      isPlayingPhase &&
+      roomSnapshot.resetOffer &&
+      roomSnapshot.resetOffer.fromPeerId !== selfInfo.peerId
+        ? roomSnapshot.resetOffer
+        : null;
+    const myResetOfferPending =
+      !isSpectator &&
+      !roomSnapshot.resultText &&
+      isPlayingPhase &&
+      roomSnapshot.resetOffer?.fromPeerId === selfInfo.peerId;
+    const incomingSwapOffer =
+      !isSpectator &&
+      !roomSnapshot.resultText &&
+      isWaitingPhase &&
+      colorsRevealed &&
+      roomSnapshot.swapOffer &&
+      roomSnapshot.swapOffer.fromPeerId !== selfInfo.peerId
+        ? roomSnapshot.swapOffer
+        : null;
+    const mySwapOfferPending =
+      !isSpectator &&
+      !roomSnapshot.resultText &&
+      isWaitingPhase &&
+      colorsRevealed &&
+      roomSnapshot.swapOffer?.fromPeerId === selfInfo.peerId;
+    const needsResetConsent =
+      isPlayingPhase && !roomSnapshot.resultText && roomSnapshot.moves.length > 0 && bothSeated;
     const currentRoomIcon: LanRoomIcon =
       roomSnapshot.config.icon ?? getDeterministicRoomIcon(roomSnapshot.roomId);
+
+    const hiddenTopPlayer =
+      isSpectator
+        ? seatedPlayers[0]
+        : seatedPlayers.find((p) => p.peerId !== selfInfo.peerId);
+    const hiddenBottomPlayer =
+      isSpectator
+        ? seatedPlayers[1]
+        : seatedPlayers.find((p) => p.peerId === selfInfo.peerId);
 
     const chatSection = (
       <div className="lan-chat-panel" data-testid="lan-chat-panel">
@@ -1685,13 +1827,32 @@ export const PlayView: React.FC<PlayViewProps> = ({
           </strong>
         </div>
         <div className="lan-meta-item">
-          <span>白棋玩家</span>
-          <strong>{roomSnapshot.whiteName}</strong>
+          <span>执棋分配</span>
+          <strong>{formatColorModeLabel(roomSnapshot.config.colorMode)}</strong>
         </div>
-        <div className="lan-meta-item">
-          <span>黑棋玩家</span>
-          <strong>{roomSnapshot.blackName}</strong>
-        </div>
+        {hideColorsNow ? (
+          <>
+            <div className="lan-meta-item">
+              <span>席位 1</span>
+              <strong>{seatedPlayers[0]?.name ?? '等待加入'}</strong>
+            </div>
+            <div className="lan-meta-item">
+              <span>席位 2</span>
+              <strong>{seatedPlayers[1]?.name ?? '等待加入'}</strong>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="lan-meta-item">
+              <span>白棋玩家</span>
+              <strong>{roomSnapshot.whiteName}</strong>
+            </div>
+            <div className="lan-meta-item">
+              <span>黑棋玩家</span>
+              <strong>{roomSnapshot.blackName}</strong>
+            </div>
+          </>
+        )}
         <button
           type="button"
           className="lan-spectator-toggle"
@@ -1754,8 +1915,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
           <div className="play-board-col">
             <div className={isSpectator ? 'play-bar-inset' : ''}>
               <PlayerBar
-                name={topColor === 'w' ? roomSnapshot.whiteName : roomSnapshot.blackName}
-                elo={topColor === 'w' ? '白棋' : '黑棋'}
+                name={
+                  hideColorsNow
+                    ? hiddenTopPlayer?.name ?? '等待加入'
+                    : topColor === 'w'
+                      ? roomSnapshot.whiteName
+                      : roomSnapshot.blackName
+                }
+                elo={hideColorsNow ? '随机分配' : topColor === 'w' ? '白棋' : '黑棋'}
                 color={topColor}
                 capturedPieces={topColor === 'w' ? lanMaterial.whiteCaptured : lanMaterial.blackCaptured}
                 materialAdvantage={topColor === 'w' ? lanMaterial.whiteAdvantage : -lanMaterial.whiteAdvantage}
@@ -1802,8 +1969,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
             <div className={isSpectator ? 'play-bar-inset' : ''}>
               <PlayerBar
-                name={bottomColor === 'w' ? roomSnapshot.whiteName : roomSnapshot.blackName}
-                elo={bottomColor === 'w' ? '白棋' : '黑棋'}
+                name={
+                  hideColorsNow
+                    ? hiddenBottomPlayer?.name ?? '等待加入'
+                    : bottomColor === 'w'
+                      ? roomSnapshot.whiteName
+                      : roomSnapshot.blackName
+                }
+                elo={hideColorsNow ? '随机分配' : bottomColor === 'w' ? '白棋' : '黑棋'}
                 color={bottomColor}
                 capturedPieces={bottomColor === 'w' ? lanMaterial.whiteCaptured : lanMaterial.blackCaptured}
                 materialAdvantage={bottomColor === 'w' ? lanMaterial.whiteAdvantage : -lanMaterial.whiteAdvantage}
@@ -1861,42 +2034,145 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
             {isWaitingPhase && (
               <div className="lan-ready-panel" data-testid="lan-ready-panel">
-                <div className="lan-ready-row">
-                  <span className="lan-ready-player">
-                    <span className="lan-chat-role-pill is-white">白方</span>
-                    <span>{roomSnapshot.whiteName}</span>
-                  </span>
-                  <span
-                    className={`lan-ready-pill ${roomSnapshot.ready.white ? 'is-ready' : 'is-pending'}`}
-                    data-testid="lan-ready-status-white"
-                  >
-                    {roomSnapshot.ready.white ? '已准备' : '未准备'}
-                  </span>
-                </div>
-                <div className="lan-ready-row">
-                  <span className="lan-ready-player">
-                    <span className="lan-chat-role-pill is-black">黑方</span>
-                    <span>{roomSnapshot.blackName}</span>
-                  </span>
-                  <span
-                    className={`lan-ready-pill ${roomSnapshot.ready.black ? 'is-ready' : 'is-pending'}`}
-                    data-testid="lan-ready-status-black"
-                  >
-                    {roomSnapshot.ready.black ? '已准备' : '未准备'}
-                  </span>
-                </div>
+                {hideColorsNow ? (
+                  <>
+                    {[0, 1].map((slotIdx) => {
+                      const player = seatedPlayers[slotIdx];
+                      const isReady =
+                        player?.color === 'w'
+                          ? roomSnapshot.ready.white
+                          : player?.color === 'b'
+                            ? roomSnapshot.ready.black
+                            : false;
+                      return (
+                        <div key={slotIdx} className="lan-ready-row">
+                          <span className="lan-ready-player">
+                            <span className="lan-chat-role-pill lan-ready-color-random">随机</span>
+                            <span>{player ? player.name : '等待加入'}</span>
+                          </span>
+                          <span
+                            className={`lan-ready-pill ${isReady ? 'is-ready' : 'is-pending'}`}
+                            data-testid={`lan-ready-status-slot-${slotIdx}`}
+                          >
+                            {isReady ? '已准备' : '未准备'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </>
+                ) : (
+                  <>
+                    <div className="lan-ready-row">
+                      <span className="lan-ready-player">
+                        <span className="lan-chat-role-pill is-white">白方</span>
+                        <span>{roomSnapshot.whiteName}</span>
+                      </span>
+                      <span
+                        className={`lan-ready-pill ${roomSnapshot.ready.white ? 'is-ready' : 'is-pending'}`}
+                        data-testid="lan-ready-status-white"
+                      >
+                        {roomSnapshot.ready.white ? '已准备' : '未准备'}
+                      </span>
+                    </div>
+                    <div className="lan-ready-row">
+                      <span className="lan-ready-player">
+                        <span className="lan-chat-role-pill is-black">黑方</span>
+                        <span>{roomSnapshot.blackName}</span>
+                      </span>
+                      <span
+                        className={`lan-ready-pill ${roomSnapshot.ready.black ? 'is-ready' : 'is-pending'}`}
+                        data-testid="lan-ready-status-black"
+                      >
+                        {roomSnapshot.ready.black ? '已准备' : '未准备'}
+                      </span>
+                    </div>
+                  </>
+                )}
                 {!isSpectator && selfInfo.color ? (
-                  <button
-                    type="button"
-                    data-testid="lan-ready-btn"
-                    className={`lan-btn lan-ready-btn ${myReady ? '' : 'lan-btn-primary'}`}
-                    onClick={() => setReady(!myReady)}
-                  >
-                    {myReady ? '取消准备' : '准备'}
-                  </button>
+                  <div className="lan-ready-actions">
+                    <button
+                      type="button"
+                      data-testid="lan-ready-btn"
+                      className={`lan-btn lan-ready-btn ${myReady ? '' : 'lan-btn-primary'}`}
+                      onClick={() => setReady(!myReady)}
+                    >
+                      {myReady ? '取消准备' : '准备'}
+                    </button>
+                    {bothSeated && colorsRevealed && (
+                      <button
+                        type="button"
+                        data-testid="lan-swap-btn"
+                        className="lan-btn"
+                        disabled={mySwapOfferPending}
+                        onClick={() => {
+                          offerSwap();
+                          onNotify('已向对手发送换边请求', 'info');
+                        }}
+                      >
+                        <ArrowLeftRight size={13} aria-hidden="true" />
+                        <span>{mySwapOfferPending ? '等待对方回应' : '请求换边'}</span>
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   <div className="lan-ready-hint">等待双方准备后开始</div>
                 )}
+              </div>
+            )}
+
+            {/* Non-blocking swap sides offer banner */}
+            {incomingSwapOffer && (
+              <div className="lan-draw-banner" role="status" data-testid="lan-swap-banner">
+                <span className="lan-draw-text">
+                  <ArrowLeftRight size={14} aria-hidden="true" />
+                  <span>对方请求互换黑白方，是否同意？</span>
+                </span>
+                <div className="lan-draw-actions">
+                  <button
+                    type="button"
+                    data-testid="lan-swap-accept-btn"
+                    className="lan-btn lan-btn-primary lan-btn-sm"
+                    onClick={() => respondSwap(true)}
+                  >
+                    同意
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="lan-swap-decline-btn"
+                    className="lan-btn lan-btn-sm"
+                    onClick={() => respondSwap(false)}
+                  >
+                    拒绝
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Non-blocking reset offer banner */}
+            {incomingResetOffer && (
+              <div className="lan-draw-banner" role="status" data-testid="lan-reset-banner">
+                <span className="lan-draw-text">
+                  <RotateCcw size={14} aria-hidden="true" />
+                  <span>对方请求重新开始对局，是否同意？</span>
+                </span>
+                <div className="lan-draw-actions">
+                  <button
+                    type="button"
+                    data-testid="lan-reset-accept-btn"
+                    className="lan-btn lan-btn-primary lan-btn-sm"
+                    onClick={() => respondReset(true)}
+                  >
+                    同意
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="lan-reset-decline-btn"
+                    className="lan-btn lan-btn-sm"
+                    onClick={() => respondReset(false)}
+                  >
+                    拒绝
+                  </button>
+                </div>
               </div>
             )}
 
@@ -2025,10 +2301,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   <button
                     type="button"
                     className="lan-btn"
-                    onClick={resetGame}
+                    data-testid="lan-restart-btn"
+                    disabled={myResetOfferPending}
+                    onClick={() => {
+                      resetGame();
+                      if (needsResetConsent) {
+                        onNotify('已向对手发送重新开始请求', 'info');
+                      }
+                    }}
                   >
                     <RotateCcw size={14} aria-hidden="true" />
-                    <span>重新开局</span>
+                    <span>{myResetOfferPending ? '等待对方回应' : '重新开始'}</span>
                   </button>
                 </>
               )}
@@ -2350,14 +2633,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={joiningRoom.role === 'spectator' ? '正在连接观战' : '正在进入房间'}
+          aria-label={joiningRoom.role === 'spectator' ? '正在进入观战席' : '正在进入房间'}
           data-testid="lan-joining-overlay"
           className="lan-modal-backdrop"
         >
           <div className="lan-modal-card lan-joining-card animate-modal-in">
             <Loader2 size={22} className="lan-spinner" aria-hidden="true" />
             <h2 className="lan-joining-title">
-              {joiningRoom.role === 'spectator' ? '正在连接观战…' : '正在进入房间…'}
+              {joiningRoom.role === 'spectator' ? '正在进入观战席…' : '正在进入房间…'}
             </h2>
             <p className="lan-joining-subtitle tabular-nums">房间号 #{joiningRoom.roomId}</p>
             <button

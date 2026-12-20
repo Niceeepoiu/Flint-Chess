@@ -161,10 +161,13 @@ export function getDeterministicRoomIcon(roomId: string): LanRoomIcon {
   return { piece, color, style };
 }
 
+export type LanColorMode = 'random' | 'white' | 'black';
+
 export interface LanRoomConfig extends CustomTimeControl {
   timeControl: TimeControlId;
   allowChat: boolean;
   playersSeeSpectatorChat: boolean;
+  colorMode?: LanColorMode;
   icon?: LanRoomIcon;
 }
 
@@ -174,7 +177,23 @@ export const DEFAULT_LAN_ROOM_CONFIG: LanRoomConfig = {
   customIncrementSec: DEFAULT_CUSTOM_INCREMENT_SEC,
   allowChat: true,
   playersSeeSpectatorChat: true,
+  colorMode: 'random',
 };
+
+export function resolveInitialHostColor(
+  mode: LanColorMode = 'random',
+  rng: () => number = Math.random
+): PieceColor {
+  if (mode === 'white') return 'w';
+  if (mode === 'black') return 'b';
+  return rng() < 0.5 ? 'w' : 'b';
+}
+
+export function formatColorModeLabel(mode?: LanColorMode): string {
+  if (mode === 'white') return '房主执白';
+  if (mode === 'black') return '房主执黑';
+  return '随机分配';
+}
 
 export function createInitialClock(
   source: TimeControlId | Pick<LanRoomConfig, 'timeControl' | 'customMinutes' | 'customIncrementSec'>
@@ -256,6 +275,18 @@ export interface LanTakebackOffer {
   fromName: string;
 }
 
+export interface LanResetOffer {
+  fromPeerId: string;
+  fromColor: PieceColor;
+  fromName: string;
+}
+
+export interface LanSwapOffer {
+  fromPeerId: string;
+  fromColor?: PieceColor;
+  fromName: string;
+}
+
 export interface LanRoomSnapshot {
   roomId: string;
   gameId: string;
@@ -264,6 +295,7 @@ export interface LanRoomSnapshot {
   status: LanRoomStatus;
   gamePhase: LanGamePhase;
   ready: LanReadyState;
+  colorsRevealed?: boolean;
   config: LanRoomConfig;
   whiteName: string;
   blackName: string;
@@ -279,6 +311,8 @@ export interface LanRoomSnapshot {
   chat: LanChatMessage[];
   drawOffer: LanDrawOffer | null;
   takebackOffer: LanTakebackOffer | null;
+  resetOffer: LanResetOffer | null;
+  swapOffer: LanSwapOffer | null;
   lastMoveUndoUsed: boolean;
   clock: LanClockState;
   resultText: string | null;
@@ -324,6 +358,9 @@ export type RoomWireMessage =
   | { type: 'room:draw-response'; peerId: string; accepted: boolean }
   | { type: 'room:takeback-offer'; peerId: string }
   | { type: 'room:takeback-response'; peerId: string; accepted: boolean }
+  | { type: 'room:reset-response'; peerId: string; accepted: boolean }
+  | { type: 'room:swap-offer'; peerId: string }
+  | { type: 'room:swap-response'; peerId: string; accepted: boolean }
   | { type: 'room:notice'; text: string; level?: 'info' | 'error' | 'success' }
   | { type: 'room:ready'; peerId: string; ready: boolean }
   | { type: 'room:theme'; peerId: string; boardTheme?: BoardThemeId; pieceStyle?: PieceStyleId }
@@ -371,6 +408,8 @@ export function applyAbandonmentToSnapshot(
     resultText: outcome.resultText,
     drawOffer: null,
     takebackOffer: null,
+    resetOffer: null,
+    swapOffer: null,
     clock: {
       ...snapshot.clock,
       activeColor: null,
@@ -455,6 +494,32 @@ export function upsertLobbyRoom(
   return sortLobbyRooms([...fresh, incoming]);
 }
 
+export function formatTerminationHeader(
+  reason?: EndgameReason | null,
+  result?: '1-0' | '0-1' | '1/2-1/2' | '*'
+): string | undefined {
+  if (!reason || reason === 'other') return undefined;
+  const winnerPrefix = result === '1-0' ? 'White won' : result === '0-1' ? 'Black won' : '';
+  switch (reason) {
+    case 'timeout':
+      return winnerPrefix ? `${winnerPrefix} on time (timeout)` : 'Time forfeit';
+    case 'abandonment':
+      return winnerPrefix
+        ? `${winnerPrefix} - game abandoned (disconnected)`
+        : 'Game abandoned (disconnected)';
+    case 'checkmate':
+      return winnerPrefix ? `${winnerPrefix} by checkmate` : 'Checkmate';
+    case 'resignation':
+      return winnerPrefix ? `${winnerPrefix} by resignation` : 'Resignation';
+    case 'stalemate':
+      return 'Game drawn by stalemate';
+    case 'draw':
+      return 'Game drawn';
+    default:
+      return undefined;
+  }
+}
+
 /**
  * Generates a valid PGN string for one-click Review import from move SAN list.
  */
@@ -463,6 +528,7 @@ export function buildPgnFromMoves(opts: {
   white: string;
   black: string;
   result: '1-0' | '0-1' | '1/2-1/2' | '*';
+  terminationReason?: EndgameReason | null;
   timeControl?: TimeControlId;
   customMinutes?: number;
   customIncrementSec?: number;
@@ -491,6 +557,11 @@ export function buildPgnFromMoves(opts: {
   chess.header('Black', opts.black);
   chess.header('Result', opts.result);
   chess.header('TimeControl', tcHeader);
+
+  const termination = formatTerminationHeader(opts.terminationReason, opts.result);
+  if (termination) {
+    chess.header('Termination', termination);
+  }
 
   return chess.pgn({ maxWidth: 80, newline: '\n' });
 }

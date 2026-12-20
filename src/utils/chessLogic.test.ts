@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AI_ELO_MAX,
+  AI_ELO_MIN,
   CLASSIFICATION_META,
   FISCHER_BYRNE_PGN,
   KASPAROV_TOPALOV_PGN,
   MORPHY_OPERA_PGN,
   ORDERED_CLASSIFICATIONS,
   appendUniqueGames,
+  clampAiElo,
   classifyMove,
   computeMaterialFromFen,
   computeReviewSummary,
@@ -17,6 +20,7 @@ import {
   formatEvalScore,
   generateMoveExplanation,
   getBotThinkDelayMs,
+  mapEloToStockfishOptions,
   parseChessComGames,
   parseLichessNdjson,
   parsePgnGame,
@@ -37,6 +41,8 @@ import {
   createInitialClock,
   filterVisibleChatMessages,
   formatClockMs,
+  formatColorModeLabel,
+  formatTerminationHeader,
   formatTimeControlLabel,
   generateRoomCode,
   getDeterministicRoomIcon,
@@ -45,6 +51,7 @@ import {
   normalizeNickname,
   pruneStaleRooms,
   resolveAbandonmentResult,
+  resolveInitialHostColor,
   sortLobbyRooms,
   upsertLobbyRoom,
 } from './lanProtocol';
@@ -909,6 +916,7 @@ test('settles in-progress LAN games as abandonment immediately when a player dis
     status: 'playing' as const,
     gamePhase: 'playing' as const,
     ready: { white: true, black: true },
+    colorsRevealed: true,
     config: DEFAULT_LAN_ROOM_CONFIG,
     whiteName: '甲',
     blackName: '乙',
@@ -920,6 +928,8 @@ test('settles in-progress LAN games as abandonment immediately when a player dis
     chat: [],
     drawOffer: { fromPeerId: 'guest', fromColor: 'b' as const, fromName: '乙' },
     takebackOffer: { fromPeerId: 'host', fromColor: 'w' as const, fromName: '甲' },
+    resetOffer: { fromPeerId: 'host', fromColor: 'w' as const, fromName: '甲' },
+    swapOffer: null,
     lastMoveUndoUsed: false,
     clock: { whiteMs: 120000, blackMs: 120000, activeColor: 'b' as const, lastTickAt: 1000, unlimited: false },
     resultText: null,
@@ -938,9 +948,73 @@ test('settles in-progress LAN games as abandonment immediately when a player dis
   assert.equal(endedWhiteLeft.clock.lastTickAt, null);
   assert.equal(endedWhiteLeft.drawOffer, null);
   assert.equal(endedWhiteLeft.takebackOffer, null);
+  assert.equal(endedWhiteLeft.resetOffer, null);
+  assert.equal(endedWhiteLeft.swapOffer, null);
 
   // Already-ended or waiting snapshots remain untouched
   assert.equal(applyAbandonmentToSnapshot(endedWhiteLeft, 'b'), endedWhiteLeft);
   const waitingSnap = { ...playingSnap, gamePhase: 'waiting' as const, status: 'waiting' as const };
   assert.equal(applyAbandonmentToSnapshot(waitingSnap, 'b'), waitingSnap);
+});
+
+test('round-trips exact termination reasons through PGN headers so timeout and abandonment never become resignation', () => {
+  const cases: Array<{
+    reason: 'timeout' | 'abandonment' | 'checkmate' | 'resignation' | 'stalemate' | 'draw';
+    result: '1-0' | '0-1' | '1/2-1/2';
+    movesSan: string[];
+  }> = [
+    { reason: 'timeout', result: '0-1', movesSan: ['e4', 'e5'] },
+    { reason: 'abandonment', result: '1-0', movesSan: ['e4', 'e5', 'Nf3'] },
+    { reason: 'resignation', result: '1-0', movesSan: ['d4', 'd5'] },
+    { reason: 'checkmate', result: '0-1', movesSan: ['f3', 'e5', 'g4', 'Qh4#'] },
+    { reason: 'draw', result: '1/2-1/2', movesSan: ['c4', 'c5'] },
+  ];
+
+  for (const c of cases) {
+    assert.ok(formatTerminationHeader(c.reason, c.result));
+    const pgn = buildPgnFromMoves({
+      event: '终局原因测试',
+      white: '甲',
+      black: '乙',
+      result: c.result,
+      terminationReason: c.reason,
+      movesSan: c.movesSan,
+    });
+    const parsed = parsePgnGame(pgn);
+    const outcome = resolveEndgameOutcome(parsed.metadata, parsed.moves.at(-1)!.fen);
+    assert.equal(outcome?.reason, c.reason, `Expected ${c.reason} after PGN round-trip, got ${outcome?.reason}`);
+  }
+
+  // Chinese termination keywords also map cleanly
+  assert.equal(resolveEndgameOutcome({ result: '0-1', termination: '白方超时，黑方获胜' }, 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1')?.reason, 'timeout');
+  assert.equal(resolveEndgameOutcome({ result: '1-0', termination: '黑方离开/断网，白方获胜' }, 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1')?.reason, 'abandonment');
+});
+
+test('clamps custom AI ELO and maps strength options cleanly across 800-3200', () => {
+  assert.equal(clampAiElo(100), AI_ELO_MIN);
+  assert.equal(clampAiElo(9999), AI_ELO_MAX);
+  assert.equal(clampAiElo(1532), 1532);
+
+  const low = mapEloToStockfishOptions(800);
+  const mid = mapEloToStockfishOptions(1500);
+  const high = mapEloToStockfishOptions(2200);
+  const max = mapEloToStockfishOptions(3200);
+
+  assert.equal(low.limitStrength, true);
+  assert.ok(low.depth < mid.depth && mid.depth <= high.depth && high.depth <= max.depth);
+  assert.ok(low.skillLevel < mid.skillLevel && mid.skillLevel < high.skillLevel);
+  assert.equal(max.limitStrength, false);
+  assert.equal(max.skillLevel, 20);
+  assert.ok(mid.uciElo >= 1320 && mid.uciElo <= 3190);
+});
+
+test('resolves LAN room colorMode labels and initial host color assignments', () => {
+  assert.equal(resolveInitialHostColor('white'), 'w');
+  assert.equal(resolveInitialHostColor('black'), 'b');
+  assert.equal(resolveInitialHostColor('random', () => 0.1), 'w');
+  assert.equal(resolveInitialHostColor('random', () => 0.9), 'b');
+
+  assert.equal(formatColorModeLabel('random'), '随机分配');
+  assert.equal(formatColorModeLabel('white'), '房主执白');
+  assert.equal(formatColorModeLabel('black'), '房主执黑');
 });

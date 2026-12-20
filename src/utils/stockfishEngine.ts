@@ -271,6 +271,9 @@ export class StockfishEngineManager {
     options: {
       depth?: number;
       multiPv?: number;
+      limitStrength?: boolean;
+      uciElo?: number;
+      skillLevel?: number;
       onUpdate?: (analysis: PositionAnalysis) => void;
     } = {}
   ): Promise<PositionAnalysis> {
@@ -334,6 +337,17 @@ export class StockfishEngineManager {
       this.waitingForStop = false;
 
       if (this.worker) {
+        if (options.limitStrength) {
+          const skill = Math.min(20, Math.max(0, Math.round(options.skillLevel ?? 10)));
+          const uciElo = Math.min(3190, Math.max(1320, Math.round(options.uciElo ?? 1500)));
+          this.worker.postMessage(`setoption name Skill Level value ${skill}`);
+          this.worker.postMessage('setoption name UCI_LimitStrength value true');
+          this.worker.postMessage(`setoption name UCI_Elo value ${uciElo}`);
+        } else {
+          // Always reset to full strength so AI gameplay settings never leak into Review or Spectator analysis
+          this.worker.postMessage('setoption name Skill Level value 20');
+          this.worker.postMessage('setoption name UCI_LimitStrength value false');
+        }
         this.worker.postMessage(`setoption name MultiPV value ${multiPv}`);
         this.worker.postMessage(`position fen ${fen}`);
         this.worker.postMessage(`go depth ${depth}`);

@@ -82,10 +82,13 @@ interface LanSessionContextValue {
   setReady: (ready: boolean) => void;
   resign: () => void;
   resetGame: () => void;
+  respondReset: (accepted: boolean) => void;
   offerDraw: () => void;
   respondDraw: (accepted: boolean) => void;
   offerTakeback: () => void;
   respondTakeback: (accepted: boolean) => void;
+  offerSwap: () => void;
+  respondSwap: (accepted: boolean) => void;
   sendChat: (text: string) => void;
 }
 
@@ -266,6 +269,13 @@ export const LanSessionProvider: React.FC<{
       }
       setJoiningRoom(null);
       setRoomSnapshot(snapshot);
+      // Keep local player color synced across random reveal, config edits, and side swaps
+      setSelfInfo((prev) => {
+        if (!prev) return prev;
+        const matched = snapshot.members.find((m) => m.peerId === prev.peerId);
+        if (!matched || matched.color === prev.color) return prev;
+        return { ...prev, color: matched.color };
+      });
       if (isNewMove && lastMove) {
         playMoveFeedback({
           isCheckmate: lastMove.isCheckmate,
@@ -417,7 +427,13 @@ export const LanSessionProvider: React.FC<{
                 clientRef.current.destroy();
                 clientRef.current = null;
               }
-              const endedSnap = applyAbandonmentToSnapshot(snap, 'w');
+              const hostColor: PieceColor =
+                snap.hostPeerId === snap.whitePeerId
+                  ? 'w'
+                  : snap.hostPeerId === snap.blackPeerId
+                    ? 'b'
+                    : 'w';
+              const endedSnap = applyAbandonmentToSnapshot(snap, hostColor);
               roomSnapshotRef.current = endedSnap;
               setRoomSnapshot(endedSnap);
               notifyRef.current(
@@ -517,6 +533,11 @@ export const LanSessionProvider: React.FC<{
     else clientRef.current?.reset();
   }, []);
 
+  const respondReset = useCallback((accepted: boolean) => {
+    if (hostRef.current) hostRef.current.respondResetLocal(accepted);
+    else clientRef.current?.respondReset(accepted);
+  }, []);
+
   const offerDraw = useCallback(() => {
     if (hostRef.current) hostRef.current.offerDrawLocal();
     else clientRef.current?.offerDraw();
@@ -535,6 +556,16 @@ export const LanSessionProvider: React.FC<{
   const respondTakeback = useCallback((accepted: boolean) => {
     if (hostRef.current) hostRef.current.respondTakebackLocal(accepted);
     else clientRef.current?.respondTakeback(accepted);
+  }, []);
+
+  const offerSwap = useCallback(() => {
+    if (hostRef.current) hostRef.current.offerSwapLocal();
+    else clientRef.current?.offerSwap();
+  }, []);
+
+  const respondSwap = useCallback((accepted: boolean) => {
+    if (hostRef.current) hostRef.current.respondSwapLocal(accepted);
+    else clientRef.current?.respondSwap(accepted);
   }, []);
 
   const sendChat = useCallback((text: string) => {
@@ -570,10 +601,13 @@ export const LanSessionProvider: React.FC<{
         setReady,
         resign,
         resetGame,
+        respondReset,
         offerDraw,
         respondDraw,
         offerTakeback,
         respondTakeback,
+        offerSwap,
+        respondSwap,
         sendChat,
       }}
     >

@@ -220,7 +220,7 @@ export function resolveEndgameOutcome(
       result: '1/2-1/2',
       winner: null,
       loser: null,
-      reason: term.includes('stalemate') ? 'stalemate' : 'draw',
+      reason: term.includes('stalemate') || term.includes('逼和') ? 'stalemate' : 'draw',
     };
   }
 
@@ -229,13 +229,13 @@ export function resolveEndgameOutcome(
     const loser: PieceColor = winner === 'w' ? 'b' : 'w';
 
     let reason: EndgameReason = 'resignation';
-    if (/time\s*forfeit|on time|timeout|time\s*out|flag/.test(term)) {
+    if (/time\s*forfeit|on time|timeout|time\s*out|flag|超时/.test(term)) {
       reason = 'timeout';
-    } else if (/abandon|disconnect|left\s+the\s+game|forfeit/.test(term)) {
+    } else if (/abandon|disconnect|left\s+the\s+game|forfeit|断线|离开|掉线/.test(term)) {
       reason = 'abandonment';
-    } else if (/checkmate|mate/.test(term)) {
+    } else if (/checkmate|mate|将死|将杀/.test(term)) {
       reason = 'checkmate';
-    } else if (/resign/.test(term)) {
+    } else if (/resign|投降|认输/.test(term)) {
       reason = 'resignation';
     }
 
@@ -1050,4 +1050,38 @@ export function getBotThinkDelayMs(
   }
 
   return Math.round(Math.min(maxMs, Math.max(minMs, delay)));
+}
+
+export const AI_ELO_MIN = 800;
+export const AI_ELO_MAX = 3200;
+export const DEFAULT_AI_ELO = 1500;
+export const AI_ELO_PRESETS = [900, 1200, 1500, 1800, 2200, 2800] as const;
+
+export function clampAiElo(raw: number): number {
+  if (!Number.isFinite(raw)) return DEFAULT_AI_ELO;
+  return Math.min(AI_ELO_MAX, Math.max(AI_ELO_MIN, Math.round(raw)));
+}
+
+export interface StockfishStrengthOptions {
+  elo: number;
+  limitStrength: boolean;
+  uciElo: number;
+  skillLevel: number;
+  depth: number;
+}
+
+export function mapEloToStockfishOptions(rawElo: number): StockfishStrengthOptions {
+  const elo = clampAiElo(rawElo);
+  const ratio = (elo - AI_ELO_MIN) / (AI_ELO_MAX - AI_ELO_MIN);
+  const skillLevel = Math.min(20, Math.max(0, Math.round(ratio * 20)));
+  const uciElo = Math.min(3190, Math.max(1320, elo));
+  const limitStrength = elo < AI_ELO_MAX;
+  const depth = Math.min(15, Math.max(4, Math.round(4 + ratio * 11)));
+  return {
+    elo,
+    limitStrength,
+    uciElo,
+    skillLevel,
+    depth,
+  };
 }
