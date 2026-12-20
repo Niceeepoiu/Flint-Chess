@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
-import type { PieceColor, PieceType } from '../types/chess';
+import type { BoardThemeId, PieceColor, PieceType } from '../types/chess';
 import {
   isValidRoomCode,
   type LanChatMessage,
@@ -50,10 +50,17 @@ export interface LanSelfInfo {
   color?: PieceColor;
 }
 
+export interface JoiningRoomState {
+  roomId: string;
+  role: LanParticipantRole;
+}
+
 interface LanSessionContextValue {
   lobbyState: LobbyConnectionState;
   lobbyRooms: LanRoomInfo[];
   lobbyLoading: boolean;
+  joiningRoom: JoiningRoomState | null;
+  cancelJoining: () => void;
   nickname: string;
   setNickname: (name: string) => void;
   roomSnapshot: LanRoomSnapshot | null;
@@ -64,6 +71,8 @@ interface LanSessionContextValue {
   refreshLobby: () => void;
   createRoom: (config: LanRoomConfig, nameOverride?: string) => void;
   joinRoom: (roomId: string, role: LanParticipantRole, nameOverride?: string) => void;
+  updateRoomConfig: (config: LanRoomConfig) => boolean;
+  syncBoardTheme: (theme: BoardThemeId) => void;
   leaveRoom: () => void;
   tryMove: (from: string, to: string, promotion?: PieceType) => boolean;
   resign: () => void;
@@ -88,11 +97,21 @@ export const LanSessionProvider: React.FC<{
   const [lobbyState, setLobbyState] = useState<LobbyConnectionState>('connecting');
   const [lobbyRooms, setLobbyRooms] = useState<LanRoomInfo[]>([]);
   const [lobbyLoading, setLobbyLoading] = useState<boolean>(true);
+  const [joiningRoom, setJoiningRoom] = useState<JoiningRoomState | null>(null);
+  const joinTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const localBoardThemeRef = useRef<BoardThemeId>('lichess-brown');
   const loadingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [nickname, setNicknameState] = useState<string>(() => loadSavedNickname());
   const [roomSnapshot, setRoomSnapshot] = useState<LanRoomSnapshot | null>(null);
   const [selfInfo, setSelfInfo] = useState<LanSelfInfo | null>(null);
   const [duplicateConflict, setDuplicateConflict] = useState<DuplicateNicknameConflict | null>(null);
+
+  const clearJoinTimeout = useCallback(() => {
+    if (joinTimeoutRef.current) {
+      clearTimeout(joinTimeoutRef.current);
+      joinTimeoutRef.current = null;
+    }
+  }, []);
 
   const clearLoadingTimeout = useCallback(() => {
     if (loadingTimeoutRef.current) {
@@ -126,6 +145,8 @@ export const LanSessionProvider: React.FC<{
   }, []);
 
   const leaveRoom = useCallback(() => {
+    clearJoinTimeout();
+    setJoiningRoom(null);
     if (hostRef.current) {
       hostRef.current.destroy();
       hostRef.current = null;
@@ -136,7 +157,13 @@ export const LanSessionProvider: React.FC<{
     }
     setRoomSnapshot(null);
     setSelfInfo(null);
-  }, []);
+  }, [clearJoinTimeout]);
+
+  const cancelJoining = useCallback(() => {
+    if (!joiningRoom) return;
+    leaveRoom();
+    notifyRef.current('已取消连接', 'info');
+  }, [joiningRoom, leaveRoom]);
 
   const ensureLobbyStarted = useCallback(() => {
     if (lobbyRef.current) return;
@@ -153,6 +180,7 @@ export const LanSessionProvider: React.FC<{
   // Only destroy PeerJS connections when the browser tab is truly unloaded/closed
   useEffect(() => {
     const handleUnload = () => {
+      clearJoinTimeout();
       clearLoadingTimeout();
       hostRef.current?.destroy();
       hostRef.current = null;
@@ -168,7 +196,7 @@ export const LanSessionProvider: React.FC<{
       window.removeEventListener('pagehide', handleUnload);
       handleUnload();
     };
-  }, [clearLoadingTimeout]);
+  }, [clearJoinTimeout, clearLoadingTimeout]);
 
   const refreshLobby = useCallback(() => {
     markLobbyLoading();
@@ -181,6 +209,8 @@ export const LanSessionProvider: React.FC<{
 
   const handleRoomSnapshot = useCallback(
     (snapshot: LanRoomSnapshot, isNewMove: boolean, lastMove?: LanMoveRecord) => {
+      clearJoinTimeout();
+      setJoiningRoom(null);
       setRoomSnapshot(snapshot);
       if (isNewMove && lastMove) {
         playMoveFeedback({
@@ -191,7 +221,7 @@ export const LanSessionProvider: React.FC<{
         });
       }
     },
-    []
+    [clearJoinTimeout]
   );
 
   const handleChatMessage = useCallback((message: LanChatMessage) => {
@@ -236,7 +266,8 @@ export const LanSessionProvider: React.FC<{
           },
         },
         lobby.getRooms().map((r) => r.roomId),
-        config
+        config,
+        localBoardThemeRef.current
       );
       hostRef.current = host;
       host.start();
@@ -260,34 +291,72 @@ export const LanSessionProvider: React.FC<{
       setNickname(cleanName);
       setDuplicateConflict(null);
       leaveRoom();
+      setJoiningRoom({ roomId: code, role });
 
-      const client = new FlintLanRoomClient(code, cleanName, role, {
-        onSnapshot: handleRoomSnapshot,
-        onChatMessage: handleChatMessage,
-        onSelfInfo: setSelfInfo,
-        onError: (msg, errCode) => {
-          leaveRoom();
-          if (errCode === 'duplicate-nickname') {
-            setDuplicateConflict({
-              roomId: code,
-              role,
-              attemptedName: cleanName,
-              message: msg,
-            });
-          } else {
-            notifyRef.current(msg, 'error');
-          }
+      clearJoinTimeout();
+      joinTimeoutRef.current = setTimeout(() => {
+        joinTimeoutRef.current = null;
+        if (clientRef.current) {
+          clientRef.current.destroy();
+          clientRef.current = null;
+        }
+        setJoiningRoom(null);
+        notifyRef.current('连接房间超时，请确认房主在线后重试', 'error');
+      }, 12_000);
+
+      const client = new FlintLanRoomClient(
+        code,
+        cleanName,
+        role,
+        {
+          onSnapshot: handleRoomSnapshot,
+          onChatMessage: handleChatMessage,
+          onSelfInfo: setSelfInfo,
+          onError: (msg, errCode) => {
+            leaveRoom();
+            if (errCode === 'duplicate-nickname') {
+              setDuplicateConflict({
+                roomId: code,
+                role,
+                attemptedName: cleanName,
+                message: msg,
+              });
+            } else {
+              notifyRef.current(msg, 'error');
+            }
+          },
+          onRoomClosed: () => {
+            notifyRef.current('房主已离开，房间已关闭', 'info');
+            leaveRoom();
+          },
         },
-        onRoomClosed: () => {
-          notifyRef.current('房主已离开，房间已关闭', 'info');
-          leaveRoom();
-        },
-      });
+        localBoardThemeRef.current
+      );
       clientRef.current = client;
       client.start();
     },
-    [nickname, setNickname, leaveRoom, handleRoomSnapshot, handleChatMessage]
+    [nickname, setNickname, leaveRoom, clearJoinTimeout, handleRoomSnapshot, handleChatMessage]
   );
+
+  const updateRoomConfig = useCallback((config: LanRoomConfig): boolean => {
+    if (!hostRef.current) return false;
+    const ok = hostRef.current.updateConfigLocal(config);
+    if (ok) {
+      notifyRef.current('房间设置已更新并同步', 'success');
+    } else {
+      notifyRef.current('对局已开始，无法修改房间设置', 'info');
+    }
+    return ok;
+  }, []);
+
+  const syncBoardTheme = useCallback((theme: BoardThemeId) => {
+    localBoardThemeRef.current = theme;
+    if (hostRef.current) {
+      hostRef.current.setBoardThemeLocal(theme);
+    } else if (clientRef.current) {
+      clientRef.current.setBoardTheme(theme);
+    }
+  }, []);
 
   const tryMove = useCallback(
     (from: string, to: string, promotion?: PieceType): boolean => {
@@ -348,6 +417,8 @@ export const LanSessionProvider: React.FC<{
         lobbyState,
         lobbyRooms,
         lobbyLoading,
+        joiningRoom,
+        cancelJoining,
         nickname,
         setNickname,
         roomSnapshot,
@@ -358,6 +429,8 @@ export const LanSessionProvider: React.FC<{
         refreshLobby,
         createRoom,
         joinRoom,
+        updateRoomConfig,
+        syncBoardTheme,
         leaveRoom,
         tryMove,
         resign,

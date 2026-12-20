@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   pieceStyle: 'cburnett',
   accentColor: 'olive',
   showEngineArrows: true,
+  showOpponentTheme: true,
   moveInputMode: 'both',
 };
 
@@ -155,6 +156,10 @@ export function loadUserSettings(): UserSettings {
         typeof parsed.showEngineArrows === 'boolean'
           ? parsed.showEngineArrows
           : DEFAULT_SETTINGS.showEngineArrows,
+      showOpponentTheme:
+        typeof parsed.showOpponentTheme === 'boolean'
+          ? parsed.showOpponentTheme
+          : DEFAULT_SETTINGS.showOpponentTheme,
       moveInputMode:
         parsed.moveInputMode && parsed.moveInputMode in MOVE_INPUT_MODES
           ? parsed.moveInputMode

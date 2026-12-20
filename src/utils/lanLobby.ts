@@ -1,11 +1,12 @@
 import Peer, { type DataConnection } from 'peerjs';
 import { Chess } from 'chess.js';
-import type { PieceColor, PieceType } from '../types/chess';
+import type { BoardThemeId, EndgameReason, PieceColor, PieceType } from '../types/chess';
 import {
   DEFAULT_LAN_ROOM_CONFIG,
   LAN_HEARTBEAT_MS,
   LAN_LOBBY_PEER_ID,
   LAN_ROOM_TTL_MS,
+  clampCustomTime,
   createInitialClock,
   generateRoomCode,
   getRoomPeerId,
@@ -349,6 +350,7 @@ export class FlintLanRoomHost {
   private peer: Peer | null = null;
   private selfPeerId = '';
   private hostName: string;
+  private hostBoardTheme: BoardThemeId;
   private lobby: FlintLanLobby;
   private callbacks: RoomSessionCallbacks;
   private chess = new Chess();
@@ -361,6 +363,7 @@ export class FlintLanRoomHost {
   private clock: LanClockState;
   private resultText: string | null = null;
   private resultCode: '1-0' | '0-1' | '1/2-1/2' | '*' = '*';
+  private resultReason: EndgameReason | null = null;
   private connections = new Map<string, DataConnection>();
   private members = new Map<string, LanMember>();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -372,10 +375,12 @@ export class FlintLanRoomHost {
     lobby: FlintLanLobby,
     callbacks: RoomSessionCallbacks,
     existingRoomIds: string[] = [],
-    config: LanRoomConfig = DEFAULT_LAN_ROOM_CONFIG
+    config: LanRoomConfig = DEFAULT_LAN_ROOM_CONFIG,
+    hostBoardTheme: BoardThemeId = 'lichess-brown'
   ) {
     this.roomId = generateRoomCode(existingRoomIds);
     this.hostName = normalizeNickname(hostName, '房主');
+    this.hostBoardTheme = hostBoardTheme;
     this.lobby = lobby;
     this.callbacks = callbacks;
     this.config = { ...config };
@@ -400,6 +405,7 @@ export class FlintLanRoomHost {
         name: this.hostName,
         role: 'player',
         color: 'w',
+        boardTheme: this.hostBoardTheme,
       });
       this.callbacks.onSelfInfo({
         peerId: id,
@@ -422,7 +428,7 @@ export class FlintLanRoomHost {
         if (!msg || typeof msg !== 'object') return;
 
         if (msg.type === 'room:join') {
-          const result = this.handleJoin(conn, msg.peerId, msg.name, msg.role);
+          const result = this.handleJoin(conn, msg.peerId, msg.name, msg.role, msg.boardTheme);
           if (result) {
             boundPeerId = result;
           }
@@ -438,6 +444,12 @@ export class FlintLanRoomHost {
           this.handleDrawOffer(msg.peerId);
         } else if (msg.type === 'room:draw-response') {
           this.handleDrawResponse(msg.peerId, msg.accepted);
+        } else if (msg.type === 'room:theme') {
+          this.handleThemeUpdate(msg.peerId, msg.boardTheme);
+        } else if (msg.type === 'room:update-config') {
+          if (msg.peerId === this.selfPeerId) {
+            this.updateConfigLocal(msg.config);
+          }
         }
       });
 
@@ -486,6 +498,34 @@ export class FlintLanRoomHost {
 
   public respondDrawLocal(accepted: boolean): void {
     this.handleDrawResponse(this.selfPeerId, accepted);
+  }
+
+  public setBoardThemeLocal(boardTheme: BoardThemeId): void {
+    this.hostBoardTheme = boardTheme;
+    if (this.selfPeerId) {
+      this.handleThemeUpdate(this.selfPeerId, boardTheme);
+    }
+    this.publishHeartbeat();
+  }
+
+  public updateConfigLocal(nextConfig: LanRoomConfig): boolean {
+    if (this.moves.length > 0 || this.resultText) return false;
+    const sanitized: LanRoomConfig =
+      nextConfig.timeControl === 'custom'
+        ? (() => {
+            const clamped = clampCustomTime(nextConfig);
+            return {
+              ...nextConfig,
+              customMinutes: clamped.minutes,
+              customIncrementSec: clamped.incrementSec,
+            };
+          })()
+        : { ...nextConfig };
+    (this as { config: LanRoomConfig }).config = sanitized;
+    this.clock = createInitialClock(sanitized);
+    this.broadcastState(false);
+    this.publishHeartbeat();
+    return true;
   }
 
   public destroy(): void {
@@ -542,6 +582,7 @@ export class FlintLanRoomHost {
     return {
       roomId: this.roomId,
       gameId: `${this.roomId}-${this.gameSeq}`,
+      hostPeerId: this.selfPeerId,
       fen: this.chess.fen(),
       status: players.length >= 2 ? 'playing' : 'waiting',
       config: this.config,
@@ -549,6 +590,8 @@ export class FlintLanRoomHost {
       blackName: black?.name ?? '等待加入',
       whitePeerId: white?.peerId ?? null,
       blackPeerId: black?.peerId ?? null,
+      whiteBoardTheme: white?.boardTheme,
+      blackBoardTheme: black?.boardTheme,
       spectatorsCount: this.getSpectatorsCount(),
       members: Array.from(this.members.values()),
       moves: this.moves,
@@ -557,6 +600,7 @@ export class FlintLanRoomHost {
       clock: { ...this.clock },
       resultText: this.resultText,
       resultCode: this.resultCode,
+      resultReason: this.resultReason,
       startedAt: this.startedAt,
     };
   }
@@ -567,6 +611,7 @@ export class FlintLanRoomHost {
     this.lobby.publishRoom({
       roomId: this.roomId,
       hostName: this.hostName,
+      hostBoardTheme: this.hostBoardTheme,
       playersCount: players.length,
       spectatorsCount: this.getSpectatorsCount(),
       status: players.length >= 2 ? 'playing' : 'waiting',
@@ -614,6 +659,7 @@ export class FlintLanRoomHost {
         this.clock.lastTickAt = null;
         this.resultText = '白方超时，黑方获胜';
         this.resultCode = '0-1';
+        this.resultReason = 'timeout';
         this.drawOffer = null;
         this.broadcastState(false);
       }
@@ -624,17 +670,29 @@ export class FlintLanRoomHost {
         this.clock.lastTickAt = null;
         this.resultText = '黑方超时，白方获胜';
         this.resultCode = '1-0';
+        this.resultReason = 'timeout';
         this.drawOffer = null;
         this.broadcastState(false);
       }
     }
   }
 
+  private handleThemeUpdate(peerId: string, boardTheme: BoardThemeId): void {
+    const member = this.members.get(peerId);
+    if (!member || member.boardTheme === boardTheme) return;
+    member.boardTheme = boardTheme;
+    if (peerId === this.selfPeerId) {
+      this.hostBoardTheme = boardTheme;
+    }
+    this.broadcastState(false);
+  }
+
   private handleJoin(
     conn: DataConnection,
     peerId: string,
     requestedName: string,
-    requestedRole: LanParticipantRole
+    requestedRole: LanParticipantRole,
+    boardTheme?: BoardThemeId
   ): string | null {
     if (!peerId || typeof peerId !== 'string') {
       this.send(conn, { type: 'room:error', code: 'invalid', message: '无效的身份标识' });
@@ -693,7 +751,7 @@ export class FlintLanRoomHost {
       return null;
     }
 
-    this.members.set(peerId, { peerId, name: finalName, role, color });
+    this.members.set(peerId, { peerId, name: finalName, role, color, boardTheme });
     this.connections.set(peerId, conn);
 
     const selfSnap = this.buildSnapshotForRole(role);
@@ -760,16 +818,19 @@ export class FlintLanRoomHost {
       if (isCheckmate) {
         this.resultText = moveObj.color === 'w' ? '白方将杀获胜' : '黑方将杀获胜';
         this.resultCode = moveObj.color === 'w' ? '1-0' : '0-1';
+        this.resultReason = 'checkmate';
         this.clock.activeColor = null;
         this.clock.lastTickAt = null;
       } else if (this.chess.isStalemate()) {
         this.resultText = '逼和';
         this.resultCode = '1/2-1/2';
+        this.resultReason = 'stalemate';
         this.clock.activeColor = null;
         this.clock.lastTickAt = null;
       } else if (this.chess.isDraw()) {
         this.resultText = '和棋';
         this.resultCode = '1/2-1/2';
+        this.resultReason = 'draw';
         this.clock.activeColor = null;
         this.clock.lastTickAt = null;
       }
@@ -802,6 +863,7 @@ export class FlintLanRoomHost {
     if (!member || member.role !== 'player' || !member.color || this.resultText) return;
     this.resultText = member.color === 'w' ? '白方认输，黑方获胜' : '黑方认输，白方获胜';
     this.resultCode = member.color === 'w' ? '0-1' : '1-0';
+    this.resultReason = 'resignation';
     this.drawOffer = null;
     this.clock.activeColor = null;
     this.clock.lastTickAt = null;
@@ -832,6 +894,7 @@ export class FlintLanRoomHost {
     if (accepted) {
       this.resultText = '双方协议和棋';
       this.resultCode = '1/2-1/2';
+      this.resultReason = 'draw';
       this.clock.activeColor = null;
       this.clock.lastTickAt = null;
     }
@@ -883,6 +946,7 @@ export class FlintLanRoomHost {
     this.drawOffer = null;
     this.resultText = null;
     this.resultCode = '*';
+    this.resultReason = null;
     this.clock = createInitialClock(this.config);
     this.broadcastState(false);
     this.publishHeartbeat();
@@ -899,6 +963,7 @@ export class FlintLanRoomClient {
   private roomId: string;
   private name: string;
   private role: LanParticipantRole;
+  private boardTheme?: BoardThemeId;
   private callbacks: RoomSessionCallbacks;
   private destroyed = false;
 
@@ -906,12 +971,14 @@ export class FlintLanRoomClient {
     roomId: string,
     name: string,
     role: LanParticipantRole,
-    callbacks: RoomSessionCallbacks
+    callbacks: RoomSessionCallbacks,
+    boardTheme?: BoardThemeId
   ) {
     this.roomId = roomId.trim();
     this.name = normalizeNickname(name, role === 'spectator' ? '观众' : '棋手');
     this.role = role;
     this.callbacks = callbacks;
+    this.boardTheme = boardTheme;
   }
 
   public start(): void {
@@ -936,6 +1003,7 @@ export class FlintLanRoomClient {
           peerId: id,
           name: this.name,
           role: this.role,
+          boardTheme: this.boardTheme,
         });
       });
 
@@ -1006,6 +1074,11 @@ export class FlintLanRoomClient {
 
   public sendChat(text: string): void {
     this.send({ type: 'room:chat', peerId: this.selfPeerId, text });
+  }
+
+  public setBoardTheme(boardTheme: BoardThemeId): void {
+    this.boardTheme = boardTheme;
+    this.send({ type: 'room:theme', peerId: this.selfPeerId, boardTheme });
   }
 
   public destroy(): void {

@@ -921,6 +921,7 @@ export default function App() {
                 boardTheme={settings.boardTheme}
                 moveInputMode={settings.moveInputMode}
                 showEngineArrows={settings.showEngineArrows}
+                showOpponentTheme={settings.showOpponentTheme}
                 onChangePlayMode={setPlayMode}
                 onOpenReviewWithPgn={handleOpenReviewWithPgn}
                 onNotify={showToast}

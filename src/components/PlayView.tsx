@@ -19,12 +19,15 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  Settings2,
   Swords,
   Users,
   X,
 } from 'lucide-react';
 import type {
   BoardThemeId,
+  EndgameOutcome,
+  EndgameReason,
   EngineArrow,
   EngineEval,
   MoveInputMode,
@@ -44,6 +47,7 @@ import {
 } from '../utils/chessLogic';
 import { sharedStockfish } from '../utils/stockfishEngine';
 import { playMoveFeedback } from '../utils/sound';
+import { BOARD_THEMES } from '../utils/settings';
 import {
   CUSTOM_INCREMENT_MAX,
   CUSTOM_INCREMENT_MIN,
@@ -68,6 +72,7 @@ import {
 import { type LobbyConnectionState } from '../utils/lanLobby';
 import { useLanSession } from '../contexts/LanSessionContext';
 import { ChessBoard } from './ChessBoard';
+import { EndgameKingBadge } from './EndgameKingBadge';
 import { EvalBar } from './EvalBar';
 import { MoveList } from './MoveList';
 import { PlayerBar } from './PlayerBar';
@@ -78,6 +83,7 @@ interface PlayViewProps {
   boardTheme: BoardThemeId;
   moveInputMode: MoveInputMode;
   showEngineArrows: boolean;
+  showOpponentTheme: boolean;
   onChangePlayMode: (mode: PlayMode) => void;
   onOpenReviewWithPgn: (pgn: string, title: string) => void;
   onNotify: (text: string, type?: 'error' | 'success' | 'info') => void;
@@ -103,6 +109,50 @@ const AI_TIME_PRESETS: TimeControlId[] = ['3+0', '3+2', '5+0', '10+0', '15+10', 
 function makeInitialAiMs(tc: TimeControlId, custom?: CustomTimeControl): number {
   const opt = getTimeControlOption(tc, custom);
   return opt.unlimited ? 0 : opt.initialSec * 1000;
+}
+
+function buildEndgameOutcome(
+  resultCode: '1-0' | '0-1' | '1/2-1/2' | '*',
+  reason: EndgameReason | null | undefined
+): EndgameOutcome | null {
+  if (resultCode === '*') return null;
+  const resolvedReason: EndgameReason = reason ?? 'other';
+  if (resultCode === '1/2-1/2') {
+    return { result: '1/2-1/2', winner: null, loser: null, reason: resolvedReason };
+  }
+  if (resultCode === '1-0') {
+    return { result: '1-0', winner: 'w', loser: 'b', reason: resolvedReason };
+  }
+  return { result: '0-1', winner: 'b', loser: 'w', reason: resolvedReason };
+}
+
+function MiniBoardPreview({
+  themeId,
+  compact = false,
+}: {
+  themeId: BoardThemeId;
+  compact?: boolean;
+}) {
+  const palette = BOARD_THEMES[themeId] ?? BOARD_THEMES['lichess-brown'];
+  return (
+    <div
+      className={`lan-mini-board ${compact ? 'is-compact' : ''}`}
+      aria-hidden="true"
+      title={`棋盘主题：${palette.name}`}
+    >
+      {Array.from({ length: 16 }, (_, idx) => {
+        const row = Math.floor(idx / 4);
+        const col = idx % 4;
+        const isDark = (row + col) % 2 === 1;
+        return (
+          <span
+            key={idx}
+            style={{ backgroundColor: isDark ? palette.dark : palette.light }}
+          />
+        );
+      })}
+    </div>
+  );
 }
 
 function buildParsedMovesFromLan(moves: {
@@ -142,6 +192,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   boardTheme,
   moveInputMode,
   showEngineArrows,
+  showOpponentTheme,
   onChangePlayMode,
   onOpenReviewWithPgn,
   onNotify,
@@ -161,6 +212,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [aiThinking, setAiThinking] = useState(false);
   const [aiResultText, setAiResultText] = useState<string | null>(null);
   const [aiResultCode, setAiResultCode] = useState<'1-0' | '0-1' | '1/2-1/2' | '*'>('*');
+  const [aiEndgameReason, setAiEndgameReason] = useState<EndgameReason | null>(null);
   const [aiWhiteMs, setAiWhiteMs] = useState(() => makeInitialAiMs('10+0'));
   const [aiBlackMs, setAiBlackMs] = useState(() => makeInitialAiMs('10+0'));
   const aiLastTickRef = useRef<number | null>(null);
@@ -182,6 +234,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
     lobbyState,
     lobbyRooms,
     lobbyLoading,
+    joiningRoom,
+    cancelJoining,
     nickname,
     setNickname,
     roomSnapshot,
@@ -192,6 +246,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
     refreshLobby,
     createRoom,
     joinRoom,
+    updateRoomConfig,
+    syncBoardTheme,
     leaveRoom,
     tryMove,
     resign,
@@ -203,7 +259,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
   const [manualRoomCode, setManualRoomCode] = useState('');
   const [manualRole, setManualRole] = useState<LanParticipantRole>('player');
-  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [roomModalMode, setRoomModalMode] = useState<'create' | 'edit' | null>(null);
   const [roomConfigDraft, setRoomConfigDraft] = useState<LanRoomConfig>(DEFAULT_LAN_ROOM_CONFIG);
   const [roomCustomMinInput, setRoomCustomMinInput] = useState(String(DEFAULT_CUSTOM_MINUTES));
   const [roomCustomIncInput, setRoomCustomIncInput] = useState(String(DEFAULT_CUSTOM_INCREMENT_SEC));
@@ -235,6 +291,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
     }
   }, [playMode, ensureLobbyStarted]);
 
+  // Keep local board theme synced with LAN host/client peers
+  useEffect(() => {
+    syncBoardTheme(boardTheme);
+  }, [boardTheme, syncBoardTheme]);
+
   // Sync retry nickname input whenever duplicate conflict modal opens
   useEffect(() => {
     if (duplicateConflict) {
@@ -260,16 +321,17 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
   // ======================= AI LOGIC =======================
   const evaluateAiStatus = useCallback(
-    (chess: Chess): { text: string; code: '1-0' | '0-1' | '1/2-1/2' } | null => {
+    (chess: Chess): { text: string; code: '1-0' | '0-1' | '1/2-1/2'; reason: EndgameReason } | null => {
       if (chess.isCheckmate()) {
         const whiteWon = chess.turn() === 'b';
         return {
           text: whiteWon ? '白方将杀获胜' : '黑方将杀获胜',
           code: whiteWon ? '1-0' : '0-1',
+          reason: 'checkmate',
         };
       }
-      if (chess.isStalemate()) return { text: '逼和', code: '1/2-1/2' };
-      if (chess.isDraw()) return { text: '和棋', code: '1/2-1/2' };
+      if (chess.isStalemate()) return { text: '逼和', code: '1/2-1/2', reason: 'stalemate' };
+      if (chess.isDraw()) return { text: '和棋', code: '1/2-1/2', reason: 'draw' };
       return null;
     },
     []
@@ -293,6 +355,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       if (end) {
         setAiResultText(end.text);
         setAiResultCode(end.code);
+        setAiEndgameReason(end.reason);
       }
       playMoveFeedback({
         isCheckmate,
@@ -322,6 +385,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
       setAiLastMove(null);
       setAiResultText(null);
       setAiResultCode('*');
+      setAiEndgameReason(null);
       setAiThinking(false);
       setAiStarted(false);
       setAiWhiteMs(makeInitialAiMs(nextTc, nextCustom));
@@ -340,6 +404,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setAiBlackMs(tcOpt.unlimited ? 0 : tcOpt.initialSec * 1000);
     setAiResultText(null);
     setAiResultCode('*');
+    setAiEndgameReason(null);
     aiLastTickRef.current = tcOpt.unlimited ? null : Date.now();
     setAiStarted(true);
   }, [aiTimeControl, aiCustomSpec]);
@@ -364,6 +429,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           if (next <= 0) {
             setAiResultText('白方超时，黑方获胜');
             setAiResultCode('0-1');
+            setAiEndgameReason('timeout');
           }
           return next;
         });
@@ -373,6 +439,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
           if (next <= 0) {
             setAiResultText('黑方超时，白方获胜');
             setAiResultCode('1-0');
+            setAiEndgameReason('timeout');
           }
           return next;
         });
@@ -593,16 +660,33 @@ export const PlayView: React.FC<PlayViewProps> = ({
     onOpenReviewWithPgn(pgn, `${roomSnapshot.whiteName} vs ${roomSnapshot.blackName}`);
   };
 
+  const openCreateRoomModal = () => {
+    setRoomConfigDraft({ ...DEFAULT_LAN_ROOM_CONFIG });
+    setRoomCustomMinInput(String(DEFAULT_CUSTOM_MINUTES));
+    setRoomCustomIncInput(String(DEFAULT_CUSTOM_INCREMENT_SEC));
+    setRoomModalMode('create');
+  };
+
+  const openEditRoomSettings = () => {
+    if (!roomSnapshot) return;
+    const cfg = roomSnapshot.config;
+    setRoomConfigDraft({ ...cfg });
+    setRoomCustomMinInput(String(cfg.customMinutes ?? DEFAULT_CUSTOM_MINUTES));
+    setRoomCustomIncInput(String(cfg.customIncrementSec ?? DEFAULT_CUSTOM_INCREMENT_SEC));
+    setRoomModalMode('edit');
+  };
+
   const requestCreateRoom = () => {
     if (!nickname.trim()) {
       setNicknameDraft('');
       setPendingNicknameAction({ kind: 'create' });
       return;
     }
-    setCreateModalOpen(true);
+    openCreateRoomModal();
   };
 
   const requestJoinRoom = (roomId: string, role: LanParticipantRole) => {
+    if (joiningRoom) return;
     if (!nickname.trim()) {
       setNicknameDraft('');
       setPendingNicknameAction({ kind: 'join', roomId, role });
@@ -619,11 +703,213 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setNickname(clean);
     setPendingNicknameAction(null);
     if (action.kind === 'create') {
-      setCreateModalOpen(true);
+      openCreateRoomModal();
     } else {
       joinRoom(action.roomId, action.role, clean);
     }
   };
+
+  const renderResultPill = (
+    resultText: string,
+    outcome: EndgameOutcome,
+    perspectiveColor: PieceColor | null,
+    testId: string
+  ) => {
+    const role: 'winner' | 'loser' | 'draw' =
+      outcome.winner === null
+        ? 'draw'
+        : perspectiveColor === null || outcome.winner === perspectiveColor
+          ? 'winner'
+          : 'loser';
+    return (
+      <span className="play-result-pill animate-badge-pop" data-testid={testId}>
+        <span className="play-result-badge-icon">
+          <EndgameKingBadge role={role} reason={outcome.reason} />
+        </span>
+        <span>{resultText}</span>
+      </span>
+    );
+  };
+
+  const isEditRoomModal = roomModalMode === 'edit';
+  const roomConfigModal = roomModalMode ? (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={isEditRoomModal ? '房间设置' : '创建房间设置'}
+      data-testid={isEditRoomModal ? 'lan-room-settings-modal' : 'lan-create-modal'}
+      className="lan-modal-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) setRoomModalMode(null);
+      }}
+    >
+      <div className="lan-modal-card lan-modal-wide animate-modal-in">
+        <div className="lan-modal-header">
+          <h2 className="lan-modal-title-sans">{isEditRoomModal ? '房间设置' : '创建房间设置'}</h2>
+          <button
+            type="button"
+            className="lan-icon-mini"
+            aria-label="关闭弹窗"
+            onClick={() => setRoomModalMode(null)}
+          >
+            <X size={15} />
+          </button>
+        </div>
+
+        <div className="lan-modal-body">
+          <div className="lan-config-section">
+            <span className="lan-field-label">对局时间</span>
+            <div className="lan-tc-groups">
+              {TIME_CONTROL_CATEGORIES.map((cat) => (
+                <div key={cat.id} className="lan-tc-group">
+                  <span className="lan-tc-cat-label">{cat.label}</span>
+                  <div className="lan-tc-btn-row">
+                    {cat.items.map((tcId) => {
+                      const opt = TIME_CONTROLS[tcId];
+                      const active = roomConfigDraft.timeControl === tcId;
+                      return (
+                        <button
+                          key={tcId}
+                          type="button"
+                          data-testid={`create-tc-${tcId}`}
+                          aria-pressed={active}
+                          className={`play-tc-chip ${active ? 'is-active' : ''}`}
+                          onClick={() =>
+                            setRoomConfigDraft((prev) => ({ ...prev, timeControl: tcId }))
+                          }
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+            {roomConfigDraft.timeControl === 'custom' && (
+              <div className="lan-custom-tc-row" data-testid="create-custom-tc-inputs">
+                <label className="lan-custom-tc-field">
+                  <span>初始时间（分钟）</span>
+                  <input
+                    type="number"
+                    min={CUSTOM_MINUTES_MIN}
+                    max={CUSTOM_MINUTES_MAX}
+                    value={roomCustomMinInput}
+                    data-testid="create-custom-minutes-input"
+                    className="lan-input lan-custom-tc-input tabular-nums"
+                    onChange={(e) => setRoomCustomMinInput(e.target.value)}
+                    onBlur={() => {
+                      const clamped = clampCustomTime({
+                        customMinutes: Number(roomCustomMinInput),
+                        customIncrementSec: Number(roomCustomIncInput),
+                      });
+                      setRoomCustomMinInput(String(clamped.minutes));
+                    }}
+                  />
+                </label>
+                <label className="lan-custom-tc-field">
+                  <span>每步加时（秒）</span>
+                  <input
+                    type="number"
+                    min={CUSTOM_INCREMENT_MIN}
+                    max={CUSTOM_INCREMENT_MAX}
+                    value={roomCustomIncInput}
+                    data-testid="create-custom-increment-input"
+                    className="lan-input lan-custom-tc-input tabular-nums"
+                    onChange={(e) => setRoomCustomIncInput(e.target.value)}
+                    onBlur={() => {
+                      const clamped = clampCustomTime({
+                        customMinutes: Number(roomCustomMinInput),
+                        customIncrementSec: Number(roomCustomIncInput),
+                      });
+                      setRoomCustomIncInput(String(clamped.incrementSec));
+                    }}
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
+          <div className="lan-config-switches">
+            <label className="lan-switch-row">
+              <span>启用房间聊天</span>
+              <input
+                type="checkbox"
+                data-testid="create-allow-chat"
+                checked={roomConfigDraft.allowChat}
+                onChange={(e) =>
+                  setRoomConfigDraft((prev) => ({ ...prev, allowChat: e.target.checked }))
+                }
+              />
+            </label>
+
+            <label className={`lan-switch-row ${!roomConfigDraft.allowChat ? 'is-disabled' : ''}`}>
+              <span>允许玩家看到观众的聊天</span>
+              <input
+                type="checkbox"
+                data-testid="create-players-see-spec-chat"
+                disabled={!roomConfigDraft.allowChat}
+                checked={roomConfigDraft.playersSeeSpectatorChat}
+                onChange={(e) =>
+                  setRoomConfigDraft((prev) => ({
+                    ...prev,
+                    playersSeeSpectatorChat: e.target.checked,
+                  }))
+                }
+              />
+            </label>
+          </div>
+
+          <div className="lan-modal-actions-row">
+            <button
+              type="button"
+              className="lan-btn"
+              onClick={() => setRoomModalMode(null)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              data-testid={isEditRoomModal ? 'lan-save-room-settings-btn' : 'lan-confirm-create-btn'}
+              className="lan-btn lan-btn-primary"
+              onClick={() => {
+                const clamped = clampCustomTime({
+                  customMinutes:
+                    roomCustomMinInput === '' ? DEFAULT_CUSTOM_MINUTES : Number(roomCustomMinInput),
+                  customIncrementSec:
+                    roomCustomIncInput === ''
+                      ? DEFAULT_CUSTOM_INCREMENT_SEC
+                      : Number(roomCustomIncInput),
+                });
+                const finalConfig: LanRoomConfig =
+                  roomConfigDraft.timeControl === 'custom'
+                    ? {
+                        ...roomConfigDraft,
+                        customMinutes: clamped.minutes,
+                        customIncrementSec: clamped.incrementSec,
+                      }
+                    : roomConfigDraft;
+                setRoomCustomMinInput(String(clamped.minutes));
+                setRoomCustomIncInput(String(clamped.incrementSec));
+                if (isEditRoomModal) {
+                  const ok = updateRoomConfig(finalConfig);
+                  setRoomModalMode(null);
+                  if (ok) {
+                    onNotify('房间设置已更新并立即生效', 'success');
+                  }
+                } else {
+                  setRoomModalMode(null);
+                  createRoom(finalConfig);
+                }
+              }}
+            >
+              {isEditRoomModal ? '保存' : '创建并进入房间'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  ) : null;
 
   const handleSendChatSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -674,6 +960,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     const tcOpt = getTimeControlOption(aiTimeControl, aiCustomSpec);
     const whiteClockText = formatClockMs(aiWhiteMs, tcOpt.unlimited);
     const blackClockText = formatClockMs(aiBlackMs, tcOpt.unlimited);
+    const aiEndgameOutcome = buildEndgameOutcome(aiResultCode, aiEndgameReason);
 
     return (
       <section className="play-workspace" aria-label="人机对战" data-testid="page-play">
@@ -701,6 +988,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 moveInputMode={moveInputMode}
                 interactive={aiStarted && !aiResultText && !aiThinking && turn === aiPlayerColor}
                 lastMove={aiLastMove}
+                endgameOutcome={aiEndgameOutcome}
                 onMove={handleAiBoardMove}
               />
             </div>
@@ -720,17 +1008,19 @@ export const PlayView: React.FC<PlayViewProps> = ({
           <aside className="play-side-panel" aria-label="对局设置与记录">
             <div className="play-panel-header">
               <h2 className="play-panel-title">人机对战</h2>
-              <span className="play-status-tag" data-testid="ai-status-tag">
-                {aiResultText
-                  ? aiResultText
-                  : !aiStarted
+              {aiResultText && aiEndgameOutcome ? (
+                renderResultPill(aiResultText, aiEndgameOutcome, aiPlayerColor, 'ai-status-tag')
+              ) : (
+                <span className="play-status-tag" data-testid="ai-status-tag">
+                  {!aiStarted
                     ? '准备就绪'
                     : aiThinking
                       ? '引擎思考中…'
                       : turn === aiPlayerColor
                         ? '轮到你落子'
                         : '等待应着'}
-              </span>
+                </span>
+              )}
             </div>
 
             <div className="play-control-group">
@@ -874,6 +1164,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                     onClick={() => {
                       setAiResultText(aiPlayerColor === 'w' ? '你已认输，黑方获胜' : '你已认输，白方获胜');
                       setAiResultCode(aiPlayerColor === 'w' ? '0-1' : '1-0');
+                      setAiEndgameReason('resignation');
                     }}
                   >
                     <Flag size={14} aria-hidden="true" />
@@ -935,6 +1226,23 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
     const spectatorsList = roomSnapshot.members.filter((m) => m.role === 'spectator');
     const visibleChat = filterVisibleChatMessages(roomSnapshot.chat, selfInfo.role, roomSnapshot.config);
+    const isHost = selfInfo.peerId === roomSnapshot.hostPeerId;
+    const isPreGame = roomSnapshot.moves.length === 0 && !roomSnapshot.resultText;
+    const canEditRoomConfig = isHost && isPreGame;
+    const lanEndgameOutcome = buildEndgameOutcome(
+      roomSnapshot.resultCode,
+      roomSnapshot.resultReason ?? null
+    );
+    const opponentThemeId =
+      !isSpectator && selfInfo.color
+        ? selfInfo.color === 'w'
+          ? roomSnapshot.blackBoardTheme
+          : roomSnapshot.whiteBoardTheme
+        : undefined;
+    const showOpeningThemeBanner =
+      !isSpectator && isPreGame && roomSnapshot.status === 'playing' && Boolean(opponentThemeId);
+    const previewThemeId: BoardThemeId =
+      showOpponentTheme && opponentThemeId ? opponentThemeId : boardTheme;
 
     // Compute smooth live remaining clock values without mutating snapshot
     const elapsedSinceTick =
@@ -988,15 +1296,18 @@ export const PlayView: React.FC<PlayViewProps> = ({
               {visibleChat.length === 0 ? (
                 <div className="lan-chat-empty">暂无消息，打个招呼吧</div>
               ) : (
-                visibleChat.map((m) => (
-                  <div key={m.id} className="lan-chat-msg">
-                    <span className={`lan-chat-sender ${m.senderRole === 'spectator' ? 'is-spec' : ''}`}>
-                      {m.senderName}
-                      {m.senderRole === 'spectator' ? ' (观众)' : ''}
-                    </span>
-                    <span className="lan-chat-text">{m.text}</span>
-                  </div>
-                ))
+                visibleChat.map((m) => {
+                  const isSpec = m.senderRole === 'spectator';
+                  const roleLabel = isSpec ? '观众' : m.senderColor === 'w' ? '白方' : '黑方';
+                  const roleClass = isSpec ? 'is-spec' : m.senderColor === 'w' ? 'is-white' : 'is-black';
+                  return (
+                    <div key={m.id} className="lan-chat-msg">
+                      <span className="lan-chat-sender">{m.senderName}</span>
+                      <span className={`lan-chat-role-pill ${roleClass}`}>{roleLabel}</span>
+                      <span className="lan-chat-text">{m.text}</span>
+                    </div>
+                  );
+                })
               )}
             </div>
             <form className="lan-chat-form" onSubmit={handleSendChatSubmit}>
@@ -1063,6 +1374,30 @@ export const PlayView: React.FC<PlayViewProps> = ({
             )}
           </div>
         )}
+        {isPreGame && (
+          <div className="lan-meta-settings-row">
+            <span className="lan-meta-readonly-hint">
+              {canEditRoomConfig
+                ? '开局前可调整设置'
+                : !roomSnapshot.config.allowChat
+                  ? '聊天已关闭'
+                  : !roomSnapshot.config.playersSeeSpectatorChat
+                    ? '仅房主可改 · 已隐藏观众发言'
+                    : '仅房主可修改开局前设置'}
+            </span>
+            {canEditRoomConfig && (
+              <button
+                type="button"
+                className="lan-btn lan-btn-sm"
+                data-testid="lan-room-settings-btn"
+                onClick={openEditRoomSettings}
+              >
+                <Settings2 size={12} aria-hidden="true" />
+                <span>房间设置</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     );
 
@@ -1106,6 +1441,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       : null
                   }
                   classificationKey={roomSnapshot.moves.length}
+                  endgameOutcome={lanEndgameOutcome}
                   onMove={tryMove}
                 />
               </div>
@@ -1141,18 +1477,39 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   {copiedRoomCode ? <Check size={13} /> : <Copy size={13} />}
                 </button>
               </div>
-              <span className="play-status-tag">
-                {roomSnapshot.resultText
-                  ? roomSnapshot.resultText
-                  : isSpectator
+              {roomSnapshot.resultText && lanEndgameOutcome ? (
+                renderResultPill(
+                  roomSnapshot.resultText,
+                  lanEndgameOutcome,
+                  isSpectator ? null : (selfInfo.color ?? null),
+                  'lan-status-tag'
+                )
+              ) : (
+                <span className="play-status-tag" data-testid="lan-status-tag">
+                  {isSpectator
                     ? '观众模式'
                     : roomSnapshot.status === 'waiting'
                       ? '等待对手加入'
                       : canMove
                         ? '轮到你落子'
                         : '等待对方落子'}
-              </span>
+                </span>
+              )}
             </div>
+
+            {showOpeningThemeBanner && (
+              <div className="lan-opening-theme-banner" data-testid="lan-opponent-theme-banner">
+                <div className="lan-opening-theme-info">
+                  <MiniBoardPreview themeId={previewThemeId} compact />
+                  <span>
+                    {showOpponentTheme ? '对手棋盘主题' : '当前棋盘主题'}：
+                    <span className="lan-opening-theme-name">
+                      {BOARD_THEMES[previewThemeId].name}
+                    </span>
+                  </span>
+                </div>
+              </div>
+            )}
 
             {/* Non-blocking draw offer banner */}
             {incomingDrawOffer && (
@@ -1297,6 +1654,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
             {chatSection}
           </aside>
         </div>
+
+        {roomConfigModal}
       </section>
     );
   }
@@ -1398,8 +1757,16 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 type="submit"
                 className="lan-btn"
                 data-testid="lan-manual-join-btn"
+                disabled={Boolean(joiningRoom)}
               >
-                加入
+                {joiningRoom && joiningRoom.roomId === manualRoomCode ? (
+                  <>
+                    <Loader2 size={13} className="lan-spinner" aria-hidden="true" />
+                    <span>连接中…</span>
+                  </>
+                ) : (
+                  '加入'
+                )}
               </button>
             </div>
           </form>
@@ -1426,6 +1793,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
             <div className="lan-room-grid" data-testid="lan-room-list">
               {lobbyRooms.map((room) => {
                 const isFull = room.playersCount >= 2;
+                const roomPreviewTheme: BoardThemeId =
+                  showOpponentTheme && room.hostBoardTheme ? room.hostBoardTheme : boardTheme;
+                const isJoiningPlay =
+                  joiningRoom?.roomId === room.roomId && joiningRoom.role === 'player';
+                const isJoiningWatch =
+                  joiningRoom?.roomId === room.roomId && joiningRoom.role === 'spectator';
                 return (
                   <div
                     key={room.roomId}
@@ -1443,7 +1816,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       </span>
                     </div>
 
-                    <div className="lan-room-host">{room.hostName}</div>
+                    <div className="lan-room-host-row">
+                      <MiniBoardPreview themeId={roomPreviewTheme} />
+                      <div className="lan-room-host">{room.hostName}</div>
+                    </div>
 
                     <div className="lan-room-card-footer">
                       <div className="lan-room-stats">
@@ -1455,21 +1831,30 @@ export const PlayView: React.FC<PlayViewProps> = ({
                         <button
                           type="button"
                           data-testid={`lan-room-play-${room.roomId}`}
-                          disabled={isFull}
+                          disabled={isFull || Boolean(joiningRoom)}
                           className="lan-btn lan-btn-primary lan-btn-sm"
                           onClick={() => requestJoinRoom(room.roomId, 'player')}
                         >
-                          <Swords size={13} aria-hidden="true" />
-                          <span>对战</span>
+                          {isJoiningPlay ? (
+                            <Loader2 size={13} className="lan-spinner" aria-hidden="true" />
+                          ) : (
+                            <Swords size={13} aria-hidden="true" />
+                          )}
+                          <span>{isJoiningPlay ? '连接中…' : '对战'}</span>
                         </button>
                         <button
                           type="button"
                           data-testid={`lan-room-watch-${room.roomId}`}
+                          disabled={Boolean(joiningRoom)}
                           className="lan-btn lan-btn-sm"
                           onClick={() => requestJoinRoom(room.roomId, 'spectator')}
                         >
-                          <Eye size={13} aria-hidden="true" />
-                          <span>观战</span>
+                          {isJoiningWatch ? (
+                            <Loader2 size={13} className="lan-spinner" aria-hidden="true" />
+                          ) : (
+                            <Eye size={13} aria-hidden="true" />
+                          )}
+                          <span>{isJoiningWatch ? '连接中…' : '观战'}</span>
                         </button>
                       </div>
                     </div>
@@ -1481,170 +1866,32 @@ export const PlayView: React.FC<PlayViewProps> = ({
         </div>
       </div>
 
-      {/* Create Room Settings Modal */}
-      {createModalOpen && (
+      {/* Shared Create / Edit Room Settings Modal */}
+      {roomConfigModal}
+
+      {/* Joining Room Loading Overlay */}
+      {joiningRoom && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="创建房间设置"
-          data-testid="lan-create-modal"
+          aria-label={joiningRoom.role === 'spectator' ? '正在连接观战' : '正在进入房间'}
+          data-testid="lan-joining-overlay"
           className="lan-modal-backdrop"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setCreateModalOpen(false);
-          }}
         >
-          <div className="lan-modal-card lan-modal-wide animate-modal-in">
-            <div className="lan-modal-header">
-              <h2 className="lan-modal-title-sans">创建房间设置</h2>
-              <button
-                type="button"
-                className="lan-icon-mini"
-                aria-label="关闭弹窗"
-                onClick={() => setCreateModalOpen(false)}
-              >
-                <X size={15} />
-              </button>
-            </div>
-
-            <div className="lan-modal-body">
-              <div className="lan-config-section">
-                <span className="lan-field-label">对局时间</span>
-                <div className="lan-tc-groups">
-                  {TIME_CONTROL_CATEGORIES.map((cat) => (
-                    <div key={cat.id} className="lan-tc-group">
-                      <span className="lan-tc-cat-label">{cat.label}</span>
-                      <div className="lan-tc-btn-row">
-                        {cat.items.map((tcId) => {
-                          const opt = TIME_CONTROLS[tcId];
-                          const active = roomConfigDraft.timeControl === tcId;
-                          return (
-                            <button
-                              key={tcId}
-                              type="button"
-                              data-testid={`create-tc-${tcId}`}
-                              aria-pressed={active}
-                              className={`play-tc-chip ${active ? 'is-active' : ''}`}
-                              onClick={() =>
-                                setRoomConfigDraft((prev) => ({ ...prev, timeControl: tcId }))
-                              }
-                            >
-                              {opt.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                {roomConfigDraft.timeControl === 'custom' && (
-                  <div className="lan-custom-tc-row" data-testid="create-custom-tc-inputs">
-                    <label className="lan-custom-tc-field">
-                      <span>初始时间（分钟）</span>
-                      <input
-                        type="number"
-                        min={CUSTOM_MINUTES_MIN}
-                        max={CUSTOM_MINUTES_MAX}
-                        value={roomCustomMinInput}
-                        data-testid="create-custom-minutes-input"
-                        className="lan-input lan-custom-tc-input tabular-nums"
-                        onChange={(e) => setRoomCustomMinInput(e.target.value)}
-                        onBlur={() => {
-                          const clamped = clampCustomTime({
-                            customMinutes: Number(roomCustomMinInput),
-                            customIncrementSec: Number(roomCustomIncInput),
-                          });
-                          setRoomCustomMinInput(String(clamped.minutes));
-                        }}
-                      />
-                    </label>
-                    <label className="lan-custom-tc-field">
-                      <span>每步加时（秒）</span>
-                      <input
-                        type="number"
-                        min={CUSTOM_INCREMENT_MIN}
-                        max={CUSTOM_INCREMENT_MAX}
-                        value={roomCustomIncInput}
-                        data-testid="create-custom-increment-input"
-                        className="lan-input lan-custom-tc-input tabular-nums"
-                        onChange={(e) => setRoomCustomIncInput(e.target.value)}
-                        onBlur={() => {
-                          const clamped = clampCustomTime({
-                            customMinutes: Number(roomCustomMinInput),
-                            customIncrementSec: Number(roomCustomIncInput),
-                          });
-                          setRoomCustomIncInput(String(clamped.incrementSec));
-                        }}
-                      />
-                    </label>
-                  </div>
-                )}
-              </div>
-
-              <div className="lan-config-switches">
-                <label className="lan-switch-row">
-                  <span>启用房间聊天</span>
-                  <input
-                    type="checkbox"
-                    data-testid="create-allow-chat"
-                    checked={roomConfigDraft.allowChat}
-                    onChange={(e) =>
-                      setRoomConfigDraft((prev) => ({ ...prev, allowChat: e.target.checked }))
-                    }
-                  />
-                </label>
-
-                <label className={`lan-switch-row ${!roomConfigDraft.allowChat ? 'is-disabled' : ''}`}>
-                  <span>允许玩家看到观众的聊天</span>
-                  <input
-                    type="checkbox"
-                    data-testid="create-players-see-spec-chat"
-                    disabled={!roomConfigDraft.allowChat}
-                    checked={roomConfigDraft.playersSeeSpectatorChat}
-                    onChange={(e) =>
-                      setRoomConfigDraft((prev) => ({
-                        ...prev,
-                        playersSeeSpectatorChat: e.target.checked,
-                      }))
-                    }
-                  />
-                </label>
-              </div>
-
-              <div className="lan-modal-actions-row">
-                <button
-                  type="button"
-                  className="lan-btn"
-                  onClick={() => setCreateModalOpen(false)}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  data-testid="lan-confirm-create-btn"
-                  className="lan-btn lan-btn-primary"
-                  onClick={() => {
-                    const clamped = clampCustomTime({
-                      customMinutes: roomCustomMinInput === '' ? DEFAULT_CUSTOM_MINUTES : Number(roomCustomMinInput),
-                      customIncrementSec: roomCustomIncInput === '' ? DEFAULT_CUSTOM_INCREMENT_SEC : Number(roomCustomIncInput),
-                    });
-                    const finalConfig: LanRoomConfig =
-                      roomConfigDraft.timeControl === 'custom'
-                        ? {
-                            ...roomConfigDraft,
-                            customMinutes: clamped.minutes,
-                            customIncrementSec: clamped.incrementSec,
-                          }
-                        : roomConfigDraft;
-                    setRoomCustomMinInput(String(clamped.minutes));
-                    setRoomCustomIncInput(String(clamped.incrementSec));
-                    setCreateModalOpen(false);
-                    createRoom(finalConfig);
-                  }}
-                >
-                  创建并进入房间
-                </button>
-              </div>
-            </div>
+          <div className="lan-modal-card lan-joining-card animate-modal-in">
+            <Loader2 size={22} className="lan-spinner" aria-hidden="true" />
+            <h2 className="lan-joining-title">
+              {joiningRoom.role === 'spectator' ? '正在连接观战…' : '正在进入房间…'}
+            </h2>
+            <p className="lan-joining-subtitle tabular-nums">房间号 #{joiningRoom.roomId}</p>
+            <button
+              type="button"
+              className="lan-btn lan-btn-sm"
+              data-testid="lan-cancel-join-btn"
+              onClick={cancelJoining}
+            >
+              取消连接
+            </button>
           </div>
         </div>
       )}

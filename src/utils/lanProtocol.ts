@@ -1,5 +1,5 @@
 import { Chess } from 'chess.js';
-import type { PieceColor, PieceType } from '../types/chess';
+import type { BoardThemeId, EndgameReason, PieceColor, PieceType } from '../types/chess';
 
 export const LAN_LOBBY_PEER_ID = 'flint-chess-classroom-lobby';
 export const LAN_ROOM_PEER_PREFIX = 'flint-chess-room-';
@@ -174,6 +174,7 @@ export interface LanClockState {
 export interface LanRoomInfo {
   roomId: string;
   hostName: string;
+  hostBoardTheme?: BoardThemeId;
   playersCount: number;
   spectatorsCount: number;
   status: LanRoomStatus;
@@ -186,6 +187,7 @@ export interface LanMember {
   name: string;
   role: LanParticipantRole;
   color?: PieceColor;
+  boardTheme?: BoardThemeId;
 }
 
 export interface LanMoveRecord {
@@ -221,6 +223,7 @@ export interface LanDrawOffer {
 export interface LanRoomSnapshot {
   roomId: string;
   gameId: string;
+  hostPeerId: string;
   fen: string;
   status: LanRoomStatus;
   config: LanRoomConfig;
@@ -228,6 +231,8 @@ export interface LanRoomSnapshot {
   blackName: string;
   whitePeerId: string | null;
   blackPeerId: string | null;
+  whiteBoardTheme?: BoardThemeId;
+  blackBoardTheme?: BoardThemeId;
   spectatorsCount: number;
   members: LanMember[];
   moves: LanMoveRecord[];
@@ -236,6 +241,7 @@ export interface LanRoomSnapshot {
   clock: LanClockState;
   resultText: string | null;
   resultCode: '1-0' | '0-1' | '1/2-1/2' | '*';
+  resultReason?: EndgameReason | null;
   startedAt: string;
 }
 
@@ -248,7 +254,7 @@ export type LobbyWireMessage =
   | { type: 'lobby:remove'; roomId: string };
 
 export type RoomWireMessage =
-  | { type: 'room:join'; peerId: string; name: string; role: LanParticipantRole }
+  | { type: 'room:join'; peerId: string; name: string; role: LanParticipantRole; boardTheme?: BoardThemeId }
   | {
       type: 'room:joined';
       selfPeerId: string;
@@ -266,7 +272,9 @@ export type RoomWireMessage =
   | { type: 'room:chat'; peerId: string; text: string }
   | { type: 'room:chat-msg'; message: LanChatMessage }
   | { type: 'room:draw-offer'; peerId: string }
-  | { type: 'room:draw-response'; peerId: string; accepted: boolean };
+  | { type: 'room:draw-response'; peerId: string; accepted: boolean }
+  | { type: 'room:theme'; peerId: string; boardTheme: BoardThemeId }
+  | { type: 'room:update-config'; peerId: string; config: LanRoomConfig };
 
 export function getRoomPeerId(roomId: string): string {
   return `${LAN_ROOM_PEER_PREFIX}${roomId.trim()}`;

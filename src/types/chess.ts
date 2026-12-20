@@ -26,6 +26,7 @@ export interface UserSettings {
   pieceStyle: PieceStyleId;
   accentColor: AccentColorId;
   showEngineArrows: boolean;
+  showOpponentTheme: boolean;
   moveInputMode: MoveInputMode;
 }
 

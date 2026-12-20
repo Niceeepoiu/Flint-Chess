@@ -201,6 +201,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 );
               })}
             </div>
+            <div className="flex items-center justify-between gap-4 pt-2">
+              <div className="space-y-0.5 min-w-0">
+                <div className="text-xs font-semibold text-[var(--text-primary)]">展示对手主题</div>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  开局动画与棋盘预览中展示对手配色
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                data-testid="settings-toggle-opponent-theme"
+                aria-label="开关展示对手主题"
+                aria-checked={settings.showOpponentTheme}
+                onClick={() =>
+                  onUpdateSettings({ showOpponentTheme: !settings.showOpponentTheme })
+                }
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                  settings.showOpponentTheme ? 'bg-[var(--accent-green)]' : 'bg-[var(--border-subtle)]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                    settings.showOpponentTheme ? 'translate-x-4.5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
           </section>
 
           {/* 4. Accent Color */}
