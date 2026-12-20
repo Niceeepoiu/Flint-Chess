@@ -776,7 +776,7 @@ test('maps HTTP error responses to clear Chinese messages and rejects HTML SPA f
   );
   assert.throws(
     () => throwForBadResponse(new Response('', { status: 429 }), 'Lichess'),
-    /请求过于频繁，请稍后再试/
+    /请求过于频繁（429），请稍后再试/
   );
   assert.throws(
     () => throwForBadResponse(new Response('', { status: 502 }), 'Lichess'),
@@ -812,14 +812,22 @@ test('maps HTTP error responses to clear Chinese messages and rejects HTML SPA f
     );
     assert.equal(seenInit, undefined);
 
-    // Direct CORS/Cloudflare failure falls back cleanly to same-origin /api/chesscom/games/...
+    // Direct CORS/Cloudflare failure skips SPA HTML on /api/... and succeeds on /.netlify/functions/...
     const origError = console.error;
     console.error = () => {};
     try {
+      const requestedUrls: string[] = [];
       globalThis.fetch = (async (input: string | URL | Request) => {
         const u = String(input);
+        requestedUrls.push(u);
         if (u.startsWith('https://api.chess.com/')) {
           throw new TypeError('Failed to fetch');
+        }
+        if (u.startsWith('/api/chesscom/')) {
+          return new Response('<!DOCTYPE html><html><body>SPA</body></html>', {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          });
         }
         return new Response(
           JSON.stringify({
@@ -843,6 +851,34 @@ test('maps HTTP error responses to clear Chinese messages and rejects HTML SPA f
       const fallbackRes = await fetchChessComLatestGames('Hikaru');
       assert.equal(fallbackRes.games.length, 1);
       assert.equal(fallbackRes.archiveIndex, 0);
+      assert.deepEqual(requestedUrls, [
+        'https://api.chess.com/pub/player/hikaru/games/archives',
+        '/api/chesscom/games/hikaru',
+        '/.netlify/functions/chesscom-games?username=hikaru',
+      ]);
+
+      // All tiers fail -> surfaces real underlying cause and PGN paste hint
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const u = String(input);
+        if (u.startsWith('https://api.chess.com/')) {
+          throw new TypeError('Failed to fetch');
+        }
+        return new Response('<!DOCTYPE html><html><body>SPA</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }) as typeof fetch;
+
+      await assert.rejects(
+        () => fetchChessComLatestGames('Hikaru'),
+        (err: unknown) => {
+          assert.ok(err instanceof Error);
+          assert.match(err.message, /TypeError: Failed to fetch/);
+          assert.match(err.message, /SPA 回退 HTML/);
+          assert.match(err.message, /PGN/);
+          return true;
+        }
+      );
     } finally {
       console.error = origError;
     }

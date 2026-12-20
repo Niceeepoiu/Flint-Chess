@@ -1,0 +1,21 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+  functions = "netlify/functions"
+
+[[redirects]]
+  from = "/api/chesscom/games/:username"
+  to = "/.netlify/functions/chesscom-games?username=:username"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/chesscom/player/:username"
+  to = "/.netlify/functions/chesscom-player?username=:username"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

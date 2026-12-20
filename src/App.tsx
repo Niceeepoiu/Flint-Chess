@@ -144,24 +144,9 @@ export default function App() {
     root.style.setProperty('--accent-primary-hover', accent.hover);
   }, [settings.theme, settings.accentColor]);
 
-  const themeTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (themeTransitionTimerRef.current !== null) {
-        clearTimeout(themeTransitionTimerRef.current);
-      }
-      delete document.documentElement.dataset.themeTransition;
-    };
-  }, []);
-
-  // Controlled smooth theme transition: enabled ONLY on manual toggle (initial load stays instant & flicker-free)
+  // Instant theme switch (no transition animation; initial frame stays synced via head script)
   const handleToggleTheme = useCallback(() => {
     const root = document.documentElement;
-    root.dataset.themeTransition = 'true';
-    if (themeTransitionTimerRef.current !== null) {
-      clearTimeout(themeTransitionTimerRef.current);
-    }
     setSettings((prev) => {
       const nextTheme: UserSettings['theme'] = prev.theme === 'dark' ? 'light' : 'dark';
       const next = { ...prev, theme: nextTheme };
@@ -170,10 +155,6 @@ export default function App() {
       saveUserSettings(next);
       return next;
     });
-    themeTransitionTimerRef.current = setTimeout(() => {
-      delete root.dataset.themeTransition;
-      themeTransitionTimerRef.current = null;
-    }, 320);
   }, []);
 
   const handleSelectPage = useCallback((page: AppPage) => {

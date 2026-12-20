@@ -56,51 +56,6 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
-  /* Controlled smooth theme transition: ONLY active when user manually toggles theme (initial frame stays instant) */
-  :root[data-theme-transition="true"],
-  :root[data-theme-transition="true"] body,
-  :root[data-theme-transition="true"] .app-shell,
-  :root[data-theme-transition="true"] .app-sidebar,
-  :root[data-theme-transition="true"] .app-mobile-bar,
-  :root[data-theme-transition="true"] .app-content-col,
-  :root[data-theme-transition="true"] .app-nav-item,
-  :root[data-theme-transition="true"] .app-tool-btn,
-  :root[data-theme-transition="true"] .app-icon-btn,
-  :root[data-theme-transition="true"] .review-topbar,
-  :root[data-theme-transition="true"] .home-dashboard,
-  :root[data-theme-transition="true"] .home-card,
-  :root[data-theme-transition="true"] .home-card-icon,
-  :root[data-theme-transition="true"] .app-page-center,
-  :root[data-theme-transition="true"] .app-placeholder-icon,
-  :root[data-theme-transition="true"] .play-workspace,
-  :root[data-theme-transition="true"] .play-mode-tabs,
-  :root[data-theme-transition="true"] .play-mode-tab,
-  :root[data-theme-transition="true"] .play-side-panel,
-  :root[data-theme-transition="true"] .play-seg-row,
-  :root[data-theme-transition="true"] .play-seg-btn,
-  :root[data-theme-transition="true"] .lan-toolbar-card,
-  :root[data-theme-transition="true"] .lan-room-card,
-  :root[data-theme-transition="true"] .lan-empty-card,
-  :root[data-theme-transition="true"] .lan-input,
-  :root[data-theme-transition="true"] .lan-select,
-  :root[data-theme-transition="true"] .lan-btn,
-  :root[data-theme-transition="true"] .lan-modal-card,
-  :root[data-theme-transition="true"] .lan-ready-panel,
-  :root[data-theme-transition="true"] .lan-chat-panel,
-  :root[data-theme-transition="true"] .settings-theme-btn,
-  :root[data-theme-transition="true"] .settings-piece-btn,
-  :root[data-theme-transition="true"] .settings-seg-grid,
-  :root[data-theme-transition="true"] .settings-seg-btn,
-  :root[data-theme-transition="true"] .flint-toast,
-  :root[data-theme-transition="true"] [data-testid="settings-modal"] > div,
-  :root[data-theme-transition="true"] [data-testid="eval-graph-container"],
-  :root[data-theme-transition="true"] aside[aria-label="分析与复盘面板"] {
-    transition:
-      background-color 250ms ease,
-      color 250ms ease,
-      border-color 250ms ease !important;
-  }
-
   .font-mono-tabular {
     font-family: var(--font-sans);
     font-variant-numeric: tabular-nums;
@@ -147,10 +102,7 @@
   transform: translateX(-100%);
   transition:
     transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 220ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 220ms ease,
-    border-color 220ms ease,
-    color 220ms ease;
+    width 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .app-sidebar.is-open {
@@ -237,7 +189,6 @@
   background-color: var(--accent-green);
   color: #faf9f7;
   flex-shrink: 0;
-  transition: background-color 220ms ease, color 220ms ease;
 }
 
 .app-brand-text {
@@ -314,8 +265,7 @@
   transition:
     transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
     height 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 180ms ease,
-    background-color 220ms ease;
+    opacity 180ms ease;
 }
 
 .app-nav-item {
@@ -477,9 +427,7 @@
   transform: translate(-2px, -50%);
   transition:
     opacity 100ms ease-out,
-    transform 100ms ease-out,
-    background-color 220ms ease,
-    color 220ms ease;
+    transform 100ms ease-out;
 }
 
 .control-tip-portal.is-open {
@@ -564,10 +512,7 @@
   width: 16px;
   height: 16px;
   pointer-events: none;
-  transition:
-    opacity 320ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: opacity, transform;
+  transition: none;
 }
 
 [data-theme="light"] .theme-icon-sun,
@@ -1303,7 +1248,7 @@
   color: var(--text-primary);
   font-size: 13px;
   outline: none;
-  transition: border-color 150ms ease, background-color 220ms ease;
+  transition: border-color 150ms ease;
 }
 
 .lan-input:focus,

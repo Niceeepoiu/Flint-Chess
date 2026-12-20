@@ -44,7 +44,7 @@ export const PlaceholderPage: React.FC<PlaceholderPageProps> = ({
                 </div>
                 <div className="home-card-body">
                   <h2 className="home-card-title">人机对战</h2>
-                  <p className="home-card-desc">与本地 Stockfish 引擎对弈，可调难度</p>
+                  <p className="home-card-desc">与本地 Stockfish 引擎对弈</p>
                 </div>
                 <ArrowRight size={17} className="home-card-arrow" aria-hidden="true" />
               </button>
@@ -60,7 +60,7 @@ export const PlaceholderPage: React.FC<PlaceholderPageProps> = ({
                 </div>
                 <div className="home-card-body">
                   <h2 className="home-card-title">局域网 PK</h2>
-                  <p className="home-card-desc">房间大厅发现与 4 位号联机，支持观众</p>
+                  <p className="home-card-desc">房间大厅发现与 4 位号联机，亦或者在线观战</p>
                 </div>
                 <ArrowRight size={17} className="home-card-arrow" aria-hidden="true" />
               </button>
