@@ -48,6 +48,7 @@ import {
 } from './lanProtocol';
 import { evaluatePositionFallback, parseUciInfoLine } from './uciParser';
 import {
+  fetchChessComLatestGames,
   fetchValidatedJson,
   parseLichessGamesPayload,
   throwForBadResponse,
@@ -775,7 +776,7 @@ test('maps HTTP error responses to clear Chinese messages and rejects HTML SPA f
   );
   assert.throws(
     () => throwForBadResponse(new Response('', { status: 429 }), 'Lichess'),
-    /Lichess 请求过于频繁/
+    /请求过于频繁，请稍后再试/
   );
   assert.throws(
     () => throwForBadResponse(new Response('', { status: 502 }), 'Lichess'),
@@ -794,6 +795,57 @@ test('maps HTTP error responses to clear Chinese messages and rejects HTML SPA f
       () => fetchValidatedJson('https://api.chess.com/pub/player/hikaru/games/archives', 'Chess.com'),
       /返回了非 JSON 内容/
     );
+
+    // Empty archives throws exact Chinese message and uses clean fetch(url) with no custom headers
+    let seenInit: RequestInit | undefined = { headers: { bad: '1' } };
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      seenInit = init;
+      return new Response(JSON.stringify({ archives: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    await assert.rejects(
+      () => fetchChessComLatestGames('NobodyHere'),
+      /该 Chess\.com 用户暂无公开对局/
+    );
+    assert.equal(seenInit, undefined);
+
+    // Direct CORS/Cloudflare failure falls back cleanly to same-origin /api/chesscom/games/...
+    const origError = console.error;
+    console.error = () => {};
+    try {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const u = String(input);
+        if (u.startsWith('https://api.chess.com/')) {
+          throw new TypeError('Failed to fetch');
+        }
+        return new Response(
+          JSON.stringify({
+            archives: ['https://api.chess.com/pub/player/hikaru/games/2026/12'],
+            archiveIndex: 0,
+            games: [
+              {
+                url: 'https://www.chess.com/game/live/1',
+                pgn: KASPAROV_TOPALOV_PGN,
+                time_control: '600',
+                end_time: 1700000000,
+                white: { username: 'Hikaru', rating: 3200, result: 'win' },
+                black: { username: 'Opponent', rating: 2900, result: 'resigned' },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }) as typeof fetch;
+
+      const fallbackRes = await fetchChessComLatestGames('Hikaru');
+      assert.equal(fallbackRes.games.length, 1);
+      assert.equal(fallbackRes.archiveIndex, 0);
+    } finally {
+      console.error = origError;
+    }
   } finally {
     globalThis.fetch = origFetch;
   }

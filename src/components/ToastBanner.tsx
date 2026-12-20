@@ -1,9 +1,11 @@
-import React from 'react';
-import { AlertCircle, CheckCircle2, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
+
+export type ToastType = 'info' | 'success' | 'warning' | 'error';
 
 export interface ToastMessage {
   id: number;
-  type: 'error' | 'success' | 'info';
+  type: ToastType;
   text: string;
 }
 
@@ -12,34 +14,88 @@ interface ToastBannerProps {
   onDismiss: () => void;
 }
 
-export const ToastBanner: React.FC<ToastBannerProps> = ({ toast, onDismiss }) => {
-  if (!toast) return null;
+const AUTO_DISMISS_MS = 4500;
+const EXIT_ANIM_MS = 220;
 
-  const isError = toast.type === 'error';
+const TOAST_ICON_MAP: Record<ToastType, React.FC<{ className?: string; 'aria-hidden'?: boolean }>> = {
+  info: Info,
+  success: CheckCircle2,
+  warning: AlertTriangle,
+  error: AlertCircle,
+};
+
+export const ToastBanner: React.FC<ToastBannerProps> = ({ toast, onDismiss }) => {
+  const [renderedToast, setRenderedToast] = useState<ToastMessage | null>(toast);
+  const [isLeaving, setIsLeaving] = useState(false);
+  const autoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearTimers = useCallback(() => {
+    if (autoTimerRef.current !== null) {
+      clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+    if (exitTimerRef.current !== null) {
+      clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = null;
+    }
+  }, []);
+
+  const triggerDismiss = useCallback(() => {
+    clearTimers();
+    setIsLeaving(true);
+    exitTimerRef.current = setTimeout(() => {
+      exitTimerRef.current = null;
+      setRenderedToast(null);
+      setIsLeaving(false);
+      onDismiss();
+    }, EXIT_ANIM_MS);
+  }, [clearTimers, onDismiss]);
+
+  useEffect(() => {
+    clearTimers();
+    if (toast) {
+      setRenderedToast(toast);
+      setIsLeaving(false);
+      autoTimerRef.current = setTimeout(() => {
+        autoTimerRef.current = null;
+        triggerDismiss();
+      }, AUTO_DISMISS_MS);
+    } else if (renderedToast) {
+      setIsLeaving(true);
+      exitTimerRef.current = setTimeout(() => {
+        exitTimerRef.current = null;
+        setRenderedToast(null);
+        setIsLeaving(false);
+      }, EXIT_ANIM_MS);
+    }
+    return clearTimers;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toast?.id, toast?.text, toast?.type]);
+
+  if (!renderedToast) return null;
+
+  const Icon = TOAST_ICON_MAP[renderedToast.type] ?? Info;
 
   return (
     <div
-      role="alert"
+      role={renderedToast.type === 'error' ? 'alert' : 'status'}
+      aria-live={renderedToast.type === 'error' ? 'assertive' : 'polite'}
       data-testid="toast-banner"
-      className={`animate-modal-in fixed top-14 right-4 z-[60] max-w-sm flex items-center gap-2.5 px-3.5 py-2.5 rounded shadow-lg border text-xs font-medium transition-colors duration-150 ${
-        isError
-          ? 'bg-[#fdf2f2] dark:bg-[#361c1c] border-[#ca3431] text-[#8a1c19] dark:text-[#ffd6d6]'
-          : 'bg-[var(--bg-panel)] border-[var(--accent-green)] text-[var(--text-primary)]'
-      }`}
+      data-toast-type={renderedToast.type}
+      className={`flint-toast is-${renderedToast.type} ${isLeaving ? 'is-leaving' : 'is-entering'}`}
     >
-      {isError ? (
-        <AlertCircle className="w-4 h-4 text-[#ca3431] dark:text-[#ff6b6b] shrink-0" />
-      ) : (
-        <CheckCircle2 className="w-4 h-4 text-[var(--accent-green)] shrink-0" />
-      )}
-      <span className="flex-1 leading-snug">{toast.text}</span>
+      <span className="flint-toast-icon" aria-hidden="true">
+        <Icon className="w-3.5 h-3.5" aria-hidden={true} />
+      </span>
+      <span className="flint-toast-text">{renderedToast.text}</span>
       <button
         type="button"
         aria-label="关闭提示"
-        onClick={onDismiss}
-        className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer shrink-0"
+        onClick={triggerDismiss}
+        className="flint-toast-close"
       >
-        <X className="w-3.5 h-3.5" />
+        <X className="w-3.5 h-3.5" aria-hidden={true} />
       </button>
     </div>
   );

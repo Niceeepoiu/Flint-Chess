@@ -9,6 +9,7 @@
   --bg-elevated: #efedea;
   --bg-hover: #e5e2dc;
   --border-subtle: #d8d5d0;
+  --border-strong: #b9b4ac;
   --text-primary: #2b2926;
   --text-secondary: #54504b;
   --text-muted: #6e6a65;
@@ -31,6 +32,7 @@
   --bg-elevated: #302e2a;
   --bg-hover: #3c3934;
   --border-subtle: #3c3934;
+  --border-strong: #57524b;
   --text-primary: #e8e6e3;
   --text-secondary: #bababa;
   --text-muted: #8c8a88;
@@ -54,12 +56,49 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
-  /* Atomic instant theme switch: suppress transitions for a single paint frame to eliminate flicker */
-  :root[data-theme-switching="true"],
-  :root[data-theme-switching="true"] *,
-  :root[data-theme-switching="true"] *::before,
-  :root[data-theme-switching="true"] *::after {
-    transition: none !important;
+  /* Controlled smooth theme transition: ONLY active when user manually toggles theme (initial frame stays instant) */
+  :root[data-theme-transition="true"],
+  :root[data-theme-transition="true"] body,
+  :root[data-theme-transition="true"] .app-shell,
+  :root[data-theme-transition="true"] .app-sidebar,
+  :root[data-theme-transition="true"] .app-mobile-bar,
+  :root[data-theme-transition="true"] .app-content-col,
+  :root[data-theme-transition="true"] .app-nav-item,
+  :root[data-theme-transition="true"] .app-tool-btn,
+  :root[data-theme-transition="true"] .app-icon-btn,
+  :root[data-theme-transition="true"] .review-topbar,
+  :root[data-theme-transition="true"] .home-dashboard,
+  :root[data-theme-transition="true"] .home-card,
+  :root[data-theme-transition="true"] .home-card-icon,
+  :root[data-theme-transition="true"] .app-page-center,
+  :root[data-theme-transition="true"] .app-placeholder-icon,
+  :root[data-theme-transition="true"] .play-workspace,
+  :root[data-theme-transition="true"] .play-mode-tabs,
+  :root[data-theme-transition="true"] .play-mode-tab,
+  :root[data-theme-transition="true"] .play-side-panel,
+  :root[data-theme-transition="true"] .play-seg-row,
+  :root[data-theme-transition="true"] .play-seg-btn,
+  :root[data-theme-transition="true"] .lan-toolbar-card,
+  :root[data-theme-transition="true"] .lan-room-card,
+  :root[data-theme-transition="true"] .lan-empty-card,
+  :root[data-theme-transition="true"] .lan-input,
+  :root[data-theme-transition="true"] .lan-select,
+  :root[data-theme-transition="true"] .lan-btn,
+  :root[data-theme-transition="true"] .lan-modal-card,
+  :root[data-theme-transition="true"] .lan-ready-panel,
+  :root[data-theme-transition="true"] .lan-chat-panel,
+  :root[data-theme-transition="true"] .settings-theme-btn,
+  :root[data-theme-transition="true"] .settings-piece-btn,
+  :root[data-theme-transition="true"] .settings-seg-grid,
+  :root[data-theme-transition="true"] .settings-seg-btn,
+  :root[data-theme-transition="true"] .flint-toast,
+  :root[data-theme-transition="true"] [data-testid="settings-modal"] > div,
+  :root[data-theme-transition="true"] [data-testid="eval-graph-container"],
+  :root[data-theme-transition="true"] aside[aria-label="分析与复盘面板"] {
+    transition:
+      background-color 250ms ease,
+      color 250ms ease,
+      border-color 250ms ease !important;
   }
 
   .font-mono-tabular {
@@ -183,11 +222,11 @@
   cursor: pointer;
   color: var(--text-primary);
   min-width: 0;
-  transition: color 160ms ease, opacity 160ms ease, transform 160ms ease;
+  transition: color 160ms ease, opacity 160ms ease;
 }
 
 .app-brand-link:hover {
-  opacity: 0.88;
+  opacity: 0.86;
 }
 
 .flint-brand-badge {
@@ -821,9 +860,10 @@
   color: var(--text-primary);
   cursor: pointer;
   transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    transform 160ms ease;
+    background-color 165ms ease,
+    border-color 165ms ease,
+    transform 120ms ease;
+  will-change: background-color, border-color;
 }
 
 .home-card:hover {
@@ -861,10 +901,10 @@
   color: var(--accent-green);
   flex-shrink: 0;
   transition:
-    background-color 170ms ease,
-    color 170ms ease,
-    border-color 170ms ease,
-    transform 170ms ease;
+    background-color 165ms ease,
+    color 165ms ease,
+    border-color 165ms ease;
+  will-change: background-color, border-color;
 }
 
 .home-card-secondary .home-card-icon {
@@ -945,10 +985,10 @@
   font-weight: 500;
   cursor: pointer;
   transition:
-    background-color 170ms ease,
-    color 170ms ease,
-    border-color 170ms ease,
-    transform 170ms ease;
+    background-color 165ms ease,
+    color 165ms ease,
+    border-color 165ms ease;
+  will-change: background-color, color;
 }
 
 .play-mode-tab:hover {
@@ -1298,7 +1338,8 @@
     background-color 165ms ease,
     border-color 165ms ease,
     color 165ms ease,
-    transform 165ms ease;
+    transform 120ms ease;
+  will-change: background-color, border-color;
 }
 
 .lan-btn:hover:not(:disabled) {
@@ -1416,7 +1457,8 @@
   color: var(--text-primary);
   text-align: left;
   cursor: pointer;
-  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
+  transition: background-color 160ms ease, border-color 160ms ease, transform 120ms ease;
+  will-change: background-color, border-color;
 }
 
 .lan-room-card:hover {
@@ -1629,7 +1671,7 @@
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background-color: rgba(0, 0, 0, 0.45);
+  background-color: rgba(22, 21, 18, 0.36);
 }
 
 .lan-modal-card {
@@ -1638,8 +1680,13 @@
   border-radius: 10px;
   background-color: var(--bg-panel);
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 12px 32px rgba(43, 41, 38, 0.14);
   overflow: hidden;
+}
+
+[data-theme="dark"] .lan-modal-card,
+.dark .lan-modal-card {
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.36);
 }
 
 .lan-modal-header {
@@ -2780,6 +2827,178 @@
   background: var(--text-muted);
 }
 
+/* ============================================================================
+   Warm Paper Semantic Toast / Alert Banner
+   ============================================================================ */
+.flint-toast {
+  position: fixed;
+  top: 56px;
+  right: 16px;
+  z-index: 60;
+  max-width: min(380px, calc(100vw - 32px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px 10px 11px;
+  border-radius: 9px;
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-left-width: 3px;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  box-shadow:
+    0 6px 20px rgba(43, 41, 38, 0.08),
+    0 1px 3px rgba(43, 41, 38, 0.05);
+  will-change: transform, opacity;
+}
+
+[data-theme="dark"] .flint-toast,
+.dark .flint-toast {
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.34),
+    0 1px 3px rgba(0, 0, 0, 0.24);
+}
+
+.flint-toast.is-entering {
+  animation: flintToastIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.flint-toast.is-leaving {
+  animation: flintToastOut 220ms ease forwards;
+}
+
+.flint-toast-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.flint-toast-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.flint-toast-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 5px;
+  background-color: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.flint-toast-close:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* Info: muted slate blue */
+.flint-toast.is-info {
+  border-left-color: #4f7390;
+}
+.flint-toast.is-info .flint-toast-icon {
+  background-color: rgba(79, 115, 144, 0.12);
+  color: #3f607a;
+}
+[data-theme="dark"] .flint-toast.is-info,
+.dark .flint-toast.is-info {
+  border-left-color: #7ca4c4;
+}
+[data-theme="dark"] .flint-toast.is-info .flint-toast-icon,
+.dark .flint-toast.is-info .flint-toast-icon {
+  background-color: rgba(124, 164, 196, 0.16);
+  color: #9dc0dc;
+}
+
+/* Success: low-saturation moss green */
+.flint-toast.is-success {
+  border-left-color: #5e8633;
+}
+.flint-toast.is-success .flint-toast-icon {
+  background-color: rgba(94, 134, 51, 0.13);
+  color: #496b25;
+}
+[data-theme="dark"] .flint-toast.is-success,
+.dark .flint-toast.is-success {
+  border-left-color: #84b153;
+}
+[data-theme="dark"] .flint-toast.is-success .flint-toast-icon,
+.dark .flint-toast.is-success .flint-toast-icon {
+  background-color: rgba(132, 177, 83, 0.16);
+  color: #a3cc76;
+}
+
+/* Warning: warm amber */
+.flint-toast.is-warning {
+  border-left-color: #be8222;
+}
+.flint-toast.is-warning .flint-toast-icon {
+  background-color: rgba(190, 130, 34, 0.14);
+  color: #946214;
+}
+[data-theme="dark"] .flint-toast.is-warning,
+.dark .flint-toast.is-warning {
+  border-left-color: #dca952;
+}
+[data-theme="dark"] .flint-toast.is-warning .flint-toast-icon,
+.dark .flint-toast.is-warning .flint-toast-icon {
+  background-color: rgba(220, 169, 82, 0.16);
+  color: #e8be72;
+}
+
+/* Error: low-saturation brick red */
+.flint-toast.is-error {
+  border-left-color: #b74a44;
+}
+.flint-toast.is-error .flint-toast-icon {
+  background-color: rgba(183, 74, 68, 0.12);
+  color: #96342f;
+}
+[data-theme="dark"] .flint-toast.is-error,
+.dark .flint-toast.is-error {
+  border-left-color: #d97a74;
+}
+[data-theme="dark"] .flint-toast.is-error .flint-toast-icon,
+.dark .flint-toast.is-error .flint-toast-icon {
+  background-color: rgba(217, 122, 116, 0.17);
+  color: #e89a95;
+}
+
+@keyframes flintToastIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes flintToastOut {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
 /* Progressive enhancement: continuous-curvature Squircle corners (preserves circles & 999px capsules) */
 @supports (corner-shape: squircle) {
   .flint-brand-badge,
@@ -2828,12 +3047,9 @@
   .lan-icon-picker-chip,
   .lan-icon-rand-btn,
   .lan-ready-panel,
-  .rounded,
-  .rounded-sm,
-  .rounded-md,
-  .rounded-lg,
-  .rounded-xl,
-  .rounded-xs {
+  .flint-toast,
+  .flint-toast-icon,
+  .flint-toast-close {
     corner-shape: squircle;
   }
 }

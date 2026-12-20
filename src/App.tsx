@@ -131,9 +131,6 @@ export default function App() {
   const showToast = useCallback((text: string, type: ToastMessage['type'] = 'error') => {
     const id = Date.now();
     setToast({ id, type, text });
-    setTimeout(() => {
-      setToast((prev) => (prev?.id === id ? null : prev));
-    }, 4500);
   }, []);
 
   // Sync theme attribute (`data-theme`), `.dark` class, and dynamic accent tokens on <html>
@@ -147,32 +144,23 @@ export default function App() {
     root.style.setProperty('--accent-primary-hover', accent.hover);
   }, [settings.theme, settings.accentColor]);
 
-  const themeSwitchRafRef = useRef<number | null>(null);
-  const themeSwitchRafInnerRef = useRef<number | null>(null);
+  const themeTransitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => {
-      if (themeSwitchRafRef.current !== null) {
-        cancelAnimationFrame(themeSwitchRafRef.current);
+      if (themeTransitionTimerRef.current !== null) {
+        clearTimeout(themeTransitionTimerRef.current);
       }
-      if (themeSwitchRafInnerRef.current !== null) {
-        cancelAnimationFrame(themeSwitchRafInnerRef.current);
-      }
-      delete document.documentElement.dataset.themeSwitching;
+      delete document.documentElement.dataset.themeTransition;
     };
   }, []);
 
-  // Atomic instant theme flip: suppress transitions for 1 paint frame so all surfaces switch together with zero flicker
+  // Controlled smooth theme transition: enabled ONLY on manual toggle (initial load stays instant & flicker-free)
   const handleToggleTheme = useCallback(() => {
     const root = document.documentElement;
-    root.dataset.themeSwitching = 'true';
-    if (themeSwitchRafRef.current !== null) {
-      cancelAnimationFrame(themeSwitchRafRef.current);
-      themeSwitchRafRef.current = null;
-    }
-    if (themeSwitchRafInnerRef.current !== null) {
-      cancelAnimationFrame(themeSwitchRafInnerRef.current);
-      themeSwitchRafInnerRef.current = null;
+    root.dataset.themeTransition = 'true';
+    if (themeTransitionTimerRef.current !== null) {
+      clearTimeout(themeTransitionTimerRef.current);
     }
     setSettings((prev) => {
       const nextTheme: UserSettings['theme'] = prev.theme === 'dark' ? 'light' : 'dark';
@@ -182,13 +170,10 @@ export default function App() {
       saveUserSettings(next);
       return next;
     });
-    themeSwitchRafRef.current = requestAnimationFrame(() => {
-      themeSwitchRafRef.current = null;
-      themeSwitchRafInnerRef.current = requestAnimationFrame(() => {
-        themeSwitchRafInnerRef.current = null;
-        delete root.dataset.themeSwitching;
-      });
-    });
+    themeTransitionTimerRef.current = setTimeout(() => {
+      delete root.dataset.themeTransition;
+      themeTransitionTimerRef.current = null;
+    }, 320);
   }, []);
 
   const handleSelectPage = useCallback((page: AppPage) => {
