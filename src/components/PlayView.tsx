@@ -42,9 +42,9 @@ import type {
   PositionAnalysis,
 } from '../types/chess';
 import {
+  AI_DIFFICULTY_TIERS,
   AI_ELO_MAX,
   AI_ELO_MIN,
-  AI_ELO_PRESETS,
   DEFAULT_AI_ELO,
   clampAiElo,
   classifyMove,
@@ -68,6 +68,7 @@ import {
   DEFAULT_LAN_ROOM_CONFIG,
   ROOM_ICON_PIECES,
   ROOM_ICON_STYLES,
+  ROOM_NAME_MAX_LENGTH,
   TIME_CONTROLS,
   TIME_CONTROL_CATEGORIES,
   buildPgnFromMoves,
@@ -78,6 +79,7 @@ import {
   formatTimeControlLabel,
   getDeterministicRoomIcon,
   getTimeControlOption,
+  normalizeRoomName,
   type CustomTimeControl,
   type LanColorMode,
   type LanGamePhase,
@@ -97,6 +99,29 @@ import { OpponentThemeSweepOverlay } from './OpponentThemeSweepOverlay';
 import { PlayerBar } from './PlayerBar';
 import type { PlayMode } from './PlaceholderPage';
 
+export interface SavedAiGameSnapshot {
+  elo: number;
+  playerColor: PieceColor;
+  timeControl: TimeControlId;
+  customMinInput: string;
+  customIncInput: string;
+  fen: string;
+  moves: string[];
+  lastMove: { from: string; to: string } | null;
+  resultText: string | null;
+  resultCode: '1-0' | '0-1' | '1/2-1/2' | '*';
+  endgameReason: EndgameReason | null;
+  whiteMs: number;
+  blackMs: number;
+  started: boolean;
+}
+
+export interface ReviewReturnTarget {
+  mode: PlayMode;
+  label: string;
+  aiSnapshot?: SavedAiGameSnapshot;
+}
+
 interface PlayViewProps {
   playMode: PlayMode;
   boardTheme: BoardThemeId;
@@ -104,8 +129,10 @@ interface PlayViewProps {
   moveInputMode: MoveInputMode;
   showEngineArrows: boolean;
   showOpponentTheme: boolean;
+  restoreAiSnapshot?: SavedAiGameSnapshot | null;
+  onConsumeAiSnapshot?: () => void;
   onChangePlayMode: (mode: PlayMode) => void;
-  onOpenReviewWithPgn: (pgn: string, title: string) => void;
+  onOpenReviewWithPgn: (pgn: string, title: string, returnTarget?: ReviewReturnTarget) => void;
   onNotify: (text: string, type?: 'error' | 'success' | 'info') => void;
 }
 
@@ -227,6 +254,8 @@ export const PlayView: React.FC<PlayViewProps> = ({
   moveInputMode,
   showEngineArrows,
   showOpponentTheme,
+  restoreAiSnapshot = null,
+  onConsumeAiSnapshot,
   onChangePlayMode,
   onOpenReviewWithPgn,
   onNotify,
@@ -261,6 +290,39 @@ export const PlayView: React.FC<PlayViewProps> = ({
       aiDelayTimerRef.current = null;
     }
   }, []);
+
+  // Restore finished AI game settlement state when returning from one-click Review
+  useEffect(() => {
+    if (!restoreAiSnapshot) return;
+    clearAiDelayTimer();
+    aiSessionRef.current++;
+    const restoredChess = new Chess();
+    try {
+      restoredChess.load(restoreAiSnapshot.fen);
+    } catch {
+      // keep initial board if malformed
+    }
+    aiChessRef.current = restoredChess;
+    setAiElo(restoreAiSnapshot.elo);
+    setAiEloInput(String(restoreAiSnapshot.elo));
+    setAiPlayerColor(restoreAiSnapshot.playerColor);
+    setAiTimeControl(restoreAiSnapshot.timeControl);
+    setAiCustomMinInput(restoreAiSnapshot.customMinInput);
+    setAiCustomIncInput(restoreAiSnapshot.customIncInput);
+    setAiFen(restoreAiSnapshot.fen);
+    setAiMoves(restoreAiSnapshot.moves);
+    setAiLastMove(restoreAiSnapshot.lastMove);
+    setAiResultText(restoreAiSnapshot.resultText);
+    setAiResultCode(restoreAiSnapshot.resultCode);
+    setAiEndgameReason(restoreAiSnapshot.endgameReason);
+    setAiWhiteMs(restoreAiSnapshot.whiteMs);
+    setAiBlackMs(restoreAiSnapshot.blackMs);
+    setAiStarted(restoreAiSnapshot.started);
+    setAiThinking(false);
+    setAiUndoAvailable(false);
+    setAiGameKey((k) => k + 1);
+    onConsumeAiSnapshot?.();
+  }, [restoreAiSnapshot, onConsumeAiSnapshot, clearAiDelayTimer]);
 
   const aiCustomSpec = useMemo<CustomTimeControl>(
     () => {
@@ -861,7 +923,27 @@ export const PlayView: React.FC<PlayViewProps> = ({
       customIncrementSec: aiCustomSpec.customIncrementSec,
       movesSan: aiMoves,
     });
-    onOpenReviewWithPgn(pgn, `${white} vs ${black}`);
+    const aiSnapshot: SavedAiGameSnapshot = {
+      elo: aiElo,
+      playerColor: aiPlayerColor,
+      timeControl: aiTimeControl,
+      customMinInput: aiCustomMinInput,
+      customIncInput: aiCustomIncInput,
+      fen: aiFen,
+      moves: aiMoves,
+      lastMove: aiLastMove,
+      resultText: aiResultText,
+      resultCode: aiResultCode,
+      endgameReason: aiEndgameReason,
+      whiteMs: aiWhiteMs,
+      blackMs: aiBlackMs,
+      started: aiStarted,
+    };
+    onOpenReviewWithPgn(pgn, `${white} vs ${black}`, {
+      mode: 'ai',
+      label: '返回对局',
+      aiSnapshot,
+    });
   };
 
   const handleOpenLanReview = () => {
@@ -878,12 +960,16 @@ export const PlayView: React.FC<PlayViewProps> = ({
       date: roomSnapshot.startedAt,
       movesSan: roomSnapshot.moves.map((m) => m.san),
     });
-    onOpenReviewWithPgn(pgn, `${roomSnapshot.whiteName} vs ${roomSnapshot.blackName}`);
+    onOpenReviewWithPgn(pgn, `${roomSnapshot.whiteName} vs ${roomSnapshot.blackName}`, {
+      mode: 'lan',
+      label: '返回房间',
+    });
   };
 
   const openCreateRoomModal = () => {
     setRoomConfigDraft({
       ...DEFAULT_LAN_ROOM_CONFIG,
+      roomName: normalizeRoomName(undefined, nickname.trim() || '房主'),
       icon: makeRandomRoomIcon(),
     });
     setRoomCustomMinInput(String(DEFAULT_CUSTOM_MINUTES));
@@ -894,8 +980,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const openEditRoomSettings = () => {
     if (!roomSnapshot) return;
     const cfg = roomSnapshot.config;
+    const hostMemberName =
+      roomSnapshot.members.find((m) => m.peerId === roomSnapshot.hostPeerId)?.name || '房主';
     setRoomConfigDraft({
       ...cfg,
+      roomName: normalizeRoomName(cfg.roomName, hostMemberName),
       icon: cfg.icon ? { ...cfg.icon } : getDeterministicRoomIcon(roomSnapshot.roomId),
     });
     setRoomCustomMinInput(String(cfg.customMinutes ?? DEFAULT_CUSTOM_MINUTES));
@@ -985,6 +1074,24 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
         <div className="lan-modal-body">
           <div className="lan-config-section">
+            <label htmlFor="lan-room-name-input" className="lan-field-label">
+              房间名称
+            </label>
+            <input
+              id="lan-room-name-input"
+              type="text"
+              maxLength={ROOM_NAME_MAX_LENGTH}
+              data-testid="create-room-name-input"
+              value={roomConfigDraft.roomName ?? ''}
+              placeholder={`${nickname.trim() || '房主'} 的对局`}
+              className="lan-input lan-room-name-input"
+              onChange={(e) =>
+                setRoomConfigDraft((prev) => ({ ...prev, roomName: e.target.value }))
+              }
+            />
+          </div>
+
+          <div className="lan-config-section">
             <span className="lan-field-label">对局时间</span>
             <div className="lan-tc-groups">
               {TIME_CONTROL_CATEGORIES.map((cat) => (
@@ -1017,41 +1124,105 @@ export const PlayView: React.FC<PlayViewProps> = ({
               <div className="lan-custom-tc-row" data-testid="create-custom-tc-inputs">
                 <label className="lan-custom-tc-field">
                   <span>初始时间（分钟）</span>
-                  <input
-                    type="number"
-                    min={CUSTOM_MINUTES_MIN}
-                    max={CUSTOM_MINUTES_MAX}
-                    value={roomCustomMinInput}
-                    data-testid="create-custom-minutes-input"
-                    className="lan-input lan-custom-tc-input tabular-nums"
-                    onChange={(e) => setRoomCustomMinInput(e.target.value)}
-                    onBlur={() => {
-                      const clamped = clampCustomTime({
-                        customMinutes: Number(roomCustomMinInput),
-                        customIncrementSec: Number(roomCustomIncInput),
-                      });
-                      setRoomCustomMinInput(String(clamped.minutes));
-                    }}
-                  />
+                  <div className="num-stepper lan-custom-tc-stepper">
+                    <input
+                      type="number"
+                      min={CUSTOM_MINUTES_MIN}
+                      max={CUSTOM_MINUTES_MAX}
+                      value={roomCustomMinInput}
+                      data-testid="create-custom-minutes-input"
+                      className="lan-input lan-custom-tc-input tabular-nums"
+                      onChange={(e) => setRoomCustomMinInput(e.target.value)}
+                      onBlur={() => {
+                        const clamped = clampCustomTime({
+                          customMinutes: Number(roomCustomMinInput),
+                          customIncrementSec: Number(roomCustomIncInput),
+                        });
+                        setRoomCustomMinInput(String(clamped.minutes));
+                      }}
+                    />
+                    <div className="num-stepper-btns">
+                      <button
+                        type="button"
+                        className="num-stepper-btn"
+                        aria-label="增加初始分钟"
+                        onClick={() => {
+                          const cur = Number(roomCustomMinInput);
+                          const next = clampCustomTime({
+                            customMinutes: (Number.isFinite(cur) ? cur : DEFAULT_CUSTOM_MINUTES) + 1,
+                          }).minutes;
+                          setRoomCustomMinInput(String(next));
+                        }}
+                      >
+                        <ChevronUp size={10} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="num-stepper-btn"
+                        aria-label="减少初始分钟"
+                        onClick={() => {
+                          const cur = Number(roomCustomMinInput);
+                          const next = clampCustomTime({
+                            customMinutes: (Number.isFinite(cur) ? cur : DEFAULT_CUSTOM_MINUTES) - 1,
+                          }).minutes;
+                          setRoomCustomMinInput(String(next));
+                        }}
+                      >
+                        <ChevronDown size={10} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
                 </label>
                 <label className="lan-custom-tc-field">
                   <span>每步加时（秒）</span>
-                  <input
-                    type="number"
-                    min={CUSTOM_INCREMENT_MIN}
-                    max={CUSTOM_INCREMENT_MAX}
-                    value={roomCustomIncInput}
-                    data-testid="create-custom-increment-input"
-                    className="lan-input lan-custom-tc-input tabular-nums"
-                    onChange={(e) => setRoomCustomIncInput(e.target.value)}
-                    onBlur={() => {
-                      const clamped = clampCustomTime({
-                        customMinutes: Number(roomCustomMinInput),
-                        customIncrementSec: Number(roomCustomIncInput),
-                      });
-                      setRoomCustomIncInput(String(clamped.incrementSec));
-                    }}
-                  />
+                  <div className="num-stepper lan-custom-tc-stepper">
+                    <input
+                      type="number"
+                      min={CUSTOM_INCREMENT_MIN}
+                      max={CUSTOM_INCREMENT_MAX}
+                      value={roomCustomIncInput}
+                      data-testid="create-custom-increment-input"
+                      className="lan-input lan-custom-tc-input tabular-nums"
+                      onChange={(e) => setRoomCustomIncInput(e.target.value)}
+                      onBlur={() => {
+                        const clamped = clampCustomTime({
+                          customMinutes: Number(roomCustomMinInput),
+                          customIncrementSec: Number(roomCustomIncInput),
+                        });
+                        setRoomCustomIncInput(String(clamped.incrementSec));
+                      }}
+                    />
+                    <div className="num-stepper-btns">
+                      <button
+                        type="button"
+                        className="num-stepper-btn"
+                        aria-label="增加每步加时"
+                        onClick={() => {
+                          const cur = Number(roomCustomIncInput);
+                          const next = clampCustomTime({
+                            customIncrementSec: (Number.isFinite(cur) ? cur : DEFAULT_CUSTOM_INCREMENT_SEC) + 1,
+                          }).incrementSec;
+                          setRoomCustomIncInput(String(next));
+                        }}
+                      >
+                        <ChevronUp size={10} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="num-stepper-btn"
+                        aria-label="减少每步加时"
+                        onClick={() => {
+                          const cur = Number(roomCustomIncInput);
+                          const next = clampCustomTime({
+                            customIncrementSec: (Number.isFinite(cur) ? cur : DEFAULT_CUSTOM_INCREMENT_SEC) - 1,
+                          }).incrementSec;
+                          setRoomCustomIncInput(String(next));
+                        }}
+                      >
+                        <ChevronDown size={10} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
                 </label>
               </div>
             )}
@@ -1241,14 +1412,26 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       ? DEFAULT_CUSTOM_INCREMENT_SEC
                       : Number(roomCustomIncInput),
                 });
+                const fallbackHostName = isEditRoomModal
+                  ? roomSnapshot?.members.find((m) => m.peerId === roomSnapshot.hostPeerId)?.name ||
+                    '房主'
+                  : nickname.trim() || '房主';
+                const normalizedName = normalizeRoomName(
+                  roomConfigDraft.roomName,
+                  fallbackHostName
+                );
                 const finalConfig: LanRoomConfig =
                   roomConfigDraft.timeControl === 'custom'
                     ? {
                         ...roomConfigDraft,
+                        roomName: normalizedName,
                         customMinutes: clamped.minutes,
                         customIncrementSec: clamped.incrementSec,
                       }
-                    : roomConfigDraft;
+                    : {
+                        ...roomConfigDraft,
+                        roomName: normalizedName,
+                      };
                 setRoomCustomMinInput(String(clamped.minutes));
                 setRoomCustomIncInput(String(clamped.incrementSec));
                 if (isEditRoomModal) {
@@ -1390,32 +1573,75 @@ export const PlayView: React.FC<PlayViewProps> = ({
             </div>
 
             <div className="play-control-group">
+              <span className="play-control-label">难度等级</span>
+              <div className="play-seg-row" role="group" aria-label="AI 难度等级" data-testid="ai-level-tiers">
+                {AI_DIFFICULTY_TIERS.map((tier) => {
+                  const active = aiElo >= tier.minElo && aiElo <= tier.maxElo;
+                  return (
+                    <button
+                      key={tier.id}
+                      type="button"
+                      data-testid={`ai-level-${tier.id}`}
+                      aria-pressed={active}
+                      className={`play-seg-btn ${active ? 'is-active' : ''}`}
+                      onClick={() => resetAiToReady({ elo: tier.elo })}
+                    >
+                      {tier.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="play-control-group">
               <div className="play-elo-header">
                 <label htmlFor="ai-elo-input" className="play-control-label">
                   目标 ELO
                 </label>
-                <input
-                  id="ai-elo-input"
-                  data-testid="ai-elo-input"
-                  type="number"
-                  min={AI_ELO_MIN}
-                  max={AI_ELO_MAX}
-                  step={25}
-                  value={aiEloInput}
-                  className="lan-input play-elo-input tabular-nums"
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setAiEloInput(val);
-                    const num = Number(val);
-                    if (val !== '' && Number.isFinite(num) && num >= AI_ELO_MIN && num <= AI_ELO_MAX) {
-                      resetAiToReady({ elo: num });
-                    }
-                  }}
-                  onBlur={() => {
-                    const clamped = clampAiElo(aiEloInput === '' ? aiElo : Number(aiEloInput));
-                    resetAiToReady({ elo: clamped });
-                  }}
-                />
+                <div className="num-stepper">
+                  <input
+                    id="ai-elo-input"
+                    data-testid="ai-elo-input"
+                    type="number"
+                    min={AI_ELO_MIN}
+                    max={AI_ELO_MAX}
+                    step={25}
+                    value={aiEloInput}
+                    className="lan-input play-elo-input tabular-nums"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setAiEloInput(val);
+                      const num = Number(val);
+                      if (val !== '' && Number.isFinite(num) && num >= AI_ELO_MIN && num <= AI_ELO_MAX) {
+                        resetAiToReady({ elo: num });
+                      }
+                    }}
+                    onBlur={() => {
+                      const clamped = clampAiElo(aiEloInput === '' ? aiElo : Number(aiEloInput));
+                      resetAiToReady({ elo: clamped });
+                    }}
+                  />
+                  <div className="num-stepper-btns">
+                    <button
+                      type="button"
+                      className="num-stepper-btn"
+                      aria-label="提高 ELO"
+                      disabled={aiElo >= AI_ELO_MAX}
+                      onClick={() => resetAiToReady({ elo: clampAiElo(aiElo + 25) })}
+                    >
+                      <ChevronUp size={10} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="num-stepper-btn"
+                      aria-label="降低 ELO"
+                      disabled={aiElo <= AI_ELO_MIN}
+                      onClick={() => resetAiToReady({ elo: clampAiElo(aiElo - 25) })}
+                    >
+                      <ChevronDown size={10} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
               </div>
               <input
                 type="range"
@@ -1428,20 +1654,6 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 className="play-elo-slider"
                 onChange={(e) => resetAiToReady({ elo: Number(e.target.value) })}
               />
-              <div className="play-elo-presets" role="group" aria-label="ELO 快捷档位">
-                {AI_ELO_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    data-testid={`ai-elo-preset-${preset}`}
-                    aria-pressed={aiElo === preset}
-                    className={`play-elo-chip tabular-nums ${aiElo === preset ? 'is-active' : ''}`}
-                    onClick={() => resetAiToReady({ elo: preset })}
-                  >
-                    {preset}
-                  </button>
-                ))}
-              </div>
             </div>
 
             <div className="play-control-group">
@@ -1475,53 +1687,125 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 <div className="lan-custom-tc-row" data-testid="ai-custom-tc-inputs">
                   <label className="lan-custom-tc-field">
                     <span>初始时间（分钟）</span>
-                    <input
-                      type="number"
-                      min={CUSTOM_MINUTES_MIN}
-                      max={CUSTOM_MINUTES_MAX}
-                      value={aiCustomMinInput}
-                      data-testid="ai-custom-minutes-input"
-                      className="lan-input lan-custom-tc-input tabular-nums"
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setAiCustomMinInput(val);
-                        const num = Number(val);
-                        if (val !== '' && Number.isFinite(num)) {
-                          const clamped = clampCustomTime({ customMinutes: num, customIncrementSec: aiCustomSpec.customIncrementSec });
+                    <div className="num-stepper lan-custom-tc-stepper">
+                      <input
+                        type="number"
+                        min={CUSTOM_MINUTES_MIN}
+                        max={CUSTOM_MINUTES_MAX}
+                        value={aiCustomMinInput}
+                        data-testid="ai-custom-minutes-input"
+                        className="lan-input lan-custom-tc-input tabular-nums"
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setAiCustomMinInput(val);
+                          const num = Number(val);
+                          if (val !== '' && Number.isFinite(num)) {
+                            const clamped = clampCustomTime({ customMinutes: num, customIncrementSec: aiCustomSpec.customIncrementSec });
+                            resetAiToReady({ timeControl: 'custom', custom: { customMinutes: clamped.minutes, customIncrementSec: clamped.incrementSec } });
+                          }
+                        }}
+                        onBlur={() => {
+                          const clamped = clampCustomTime({ customMinutes: Number(aiCustomMinInput), customIncrementSec: aiCustomSpec.customIncrementSec });
+                          setAiCustomMinInput(String(clamped.minutes));
                           resetAiToReady({ timeControl: 'custom', custom: { customMinutes: clamped.minutes, customIncrementSec: clamped.incrementSec } });
-                        }
-                      }}
-                      onBlur={() => {
-                        const clamped = clampCustomTime({ customMinutes: Number(aiCustomMinInput), customIncrementSec: aiCustomSpec.customIncrementSec });
-                        setAiCustomMinInput(String(clamped.minutes));
-                        resetAiToReady({ timeControl: 'custom', custom: { customMinutes: clamped.minutes, customIncrementSec: clamped.incrementSec } });
-                      }}
-                    />
+                        }}
+                      />
+                      <div className="num-stepper-btns">
+                        <button
+                          type="button"
+                          className="num-stepper-btn"
+                          aria-label="增加初始分钟"
+                          onClick={() => {
+                            const cur = Number(aiCustomMinInput);
+                            const clamped = clampCustomTime({
+                              customMinutes: (Number.isFinite(cur) ? cur : DEFAULT_CUSTOM_MINUTES) + 1,
+                              customIncrementSec: aiCustomSpec.customIncrementSec,
+                            });
+                            setAiCustomMinInput(String(clamped.minutes));
+                            resetAiToReady({ timeControl: 'custom', custom: { customMinutes: clamped.minutes, customIncrementSec: clamped.incrementSec } });
+                          }}
+                        >
+                          <ChevronUp size={10} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className="num-stepper-btn"
+                          aria-label="减少初始分钟"
+                          onClick={() => {
+                            const cur = Number(aiCustomMinInput);
+                            const clamped = clampCustomTime({
+                              customMinutes: (Number.isFinite(cur) ? cur : DEFAULT_CUSTOM_MINUTES) - 1,
+                              customIncrementSec: aiCustomSpec.customIncrementSec,
+                            });
+                            setAiCustomMinInput(String(clamped.minutes));
+                            resetAiToReady({ timeControl: 'custom', custom: { customMinutes: clamped.minutes, customIncrementSec: clamped.incrementSec } });
+                          }}
+                        >
+                          <ChevronDown size={10} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
                   </label>
                   <label className="lan-custom-tc-field">
                     <span>每步加时（秒）</span>
-                    <input
-                      type="number"
-                      min={CUSTOM_INCREMENT_MIN}
-                      max={CUSTOM_INCREMENT_MAX}
-                      value={aiCustomIncInput}
-                      data-testid="ai-custom-increment-input"
-                      className="lan-input lan-custom-tc-input tabular-nums"
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setAiCustomIncInput(val);
-                        const num = Number(val);
-                        if (val !== '' && Number.isFinite(num)) {
-                          const clamped = clampCustomTime({ customMinutes: aiCustomSpec.customMinutes, customIncrementSec: num });
+                    <div className="num-stepper lan-custom-tc-stepper">
+                      <input
+                        type="number"
+                        min={CUSTOM_INCREMENT_MIN}
+                        max={CUSTOM_INCREMENT_MAX}
+                        value={aiCustomIncInput}
+                        data-testid="ai-custom-increment-input"
+                        className="lan-input lan-custom-tc-input tabular-nums"
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setAiCustomIncInput(val);
+                          const num = Number(val);
+                          if (val !== '' && Number.isFinite(num)) {
+                            const clamped = clampCustomTime({ customMinutes: aiCustomSpec.customMinutes, customIncrementSec: num });
+                            resetAiToReady({ timeControl: 'custom', custom: { customMinutes: clamped.minutes, customIncrementSec: clamped.incrementSec } });
+                          }
+                        }}
+                        onBlur={() => {
+                          const clamped = clampCustomTime({ customMinutes: aiCustomSpec.customMinutes, customIncrementSec: Number(aiCustomIncInput) });
+                          setAiCustomIncInput(String(clamped.incrementSec));
                           resetAiToReady({ timeControl: 'custom', custom: { customMinutes: clamped.minutes, customIncrementSec: clamped.incrementSec } });
-                        }
-                      }}
-                      onBlur={() => {
-                        const clamped = clampCustomTime({ customMinutes: aiCustomSpec.customMinutes, customIncrementSec: Number(aiCustomIncInput) });
-                        setAiCustomIncInput(String(clamped.incrementSec));
-                        resetAiToReady({ timeControl: 'custom', custom: { customMinutes: clamped.minutes, customIncrementSec: clamped.incrementSec } });
-                      }}
-                    />
+                        }}
+                      />
+                      <div className="num-stepper-btns">
+                        <button
+                          type="button"
+                          className="num-stepper-btn"
+                          aria-label="增加每步加时"
+                          onClick={() => {
+                            const cur = Number(aiCustomIncInput);
+                            const clamped = clampCustomTime({
+                              customMinutes: aiCustomSpec.customMinutes,
+                              customIncrementSec: (Number.isFinite(cur) ? cur : DEFAULT_CUSTOM_INCREMENT_SEC) + 1,
+                            });
+                            setAiCustomIncInput(String(clamped.incrementSec));
+                            resetAiToReady({ timeControl: 'custom', custom: { customMinutes: clamped.minutes, customIncrementSec: clamped.incrementSec } });
+                          }}
+                        >
+                          <ChevronUp size={10} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className="num-stepper-btn"
+                          aria-label="减少每步加时"
+                          onClick={() => {
+                            const cur = Number(aiCustomIncInput);
+                            const clamped = clampCustomTime({
+                              customMinutes: aiCustomSpec.customMinutes,
+                              customIncrementSec: (Number.isFinite(cur) ? cur : DEFAULT_CUSTOM_INCREMENT_SEC) - 1,
+                            });
+                            setAiCustomIncInput(String(clamped.incrementSec));
+                            resetAiToReady({ timeControl: 'custom', custom: { customMinutes: clamped.minutes, customIncrementSec: clamped.incrementSec } });
+                          }}
+                        >
+                          <ChevronDown size={10} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
                   </label>
                 </div>
               )}
@@ -1827,6 +2111,15 @@ export const PlayView: React.FC<PlayViewProps> = ({
           </strong>
         </div>
         <div className="lan-meta-item">
+          <span>房间名称</span>
+          <strong>
+            {normalizeRoomName(
+              roomSnapshot.config.roomName,
+              roomSnapshot.members.find((m) => m.peerId === roomSnapshot.hostPeerId)?.name || '房主'
+            )}
+          </strong>
+        </div>
+        <div className="lan-meta-item">
           <span>执棋分配</span>
           <strong>{formatColorModeLabel(roomSnapshot.config.colorMode)}</strong>
         </div>
@@ -1922,8 +2215,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       ? roomSnapshot.whiteName
                       : roomSnapshot.blackName
                 }
-                elo={hideColorsNow ? '随机分配' : topColor === 'w' ? '白棋' : '黑棋'}
+                elo={hideColorsNow ? '' : topColor === 'w' ? '白棋' : '黑棋'}
                 color={topColor}
+                unknownColor={hideColorsNow}
                 capturedPieces={topColor === 'w' ? lanMaterial.whiteCaptured : lanMaterial.blackCaptured}
                 materialAdvantage={topColor === 'w' ? lanMaterial.whiteAdvantage : -lanMaterial.whiteAdvantage}
                 isTurn={isPlayingPhase && turn === topColor && !roomSnapshot.resultText}
@@ -1976,8 +2270,9 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       ? roomSnapshot.whiteName
                       : roomSnapshot.blackName
                 }
-                elo={hideColorsNow ? '随机分配' : bottomColor === 'w' ? '白棋' : '黑棋'}
+                elo={hideColorsNow ? '' : bottomColor === 'w' ? '白棋' : '黑棋'}
                 color={bottomColor}
+                unknownColor={hideColorsNow}
                 capturedPieces={bottomColor === 'w' ? lanMaterial.whiteCaptured : lanMaterial.blackCaptured}
                 materialAdvantage={bottomColor === 'w' ? lanMaterial.whiteAdvantage : -lanMaterial.whiteAdvantage}
                 isTurn={isPlayingPhase && turn === bottomColor && !roomSnapshot.resultText}
@@ -2047,7 +2342,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
                       return (
                         <div key={slotIdx} className="lan-ready-row">
                           <span className="lan-ready-player">
-                            <span className="lan-chat-role-pill lan-ready-color-random">随机</span>
+                            <span
+                              className="player-color-swatch-random"
+                              aria-label="随机阵营"
+                              data-testid={`lan-ready-swatch-random-${slotIdx}`}
+                            />
                             <span>{player ? player.name : '等待加入'}</span>
                           </span>
                           <span
@@ -2552,7 +2851,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
                         icon={room.config?.icon ?? getDeterministicRoomIcon(room.roomId)}
                         testId={`lan-room-icon-${room.roomId}`}
                       />
-                      <div className="lan-room-host">{room.hostName}</div>
+                      <div className="lan-room-title-stack">
+                        <div className="lan-room-host" data-testid={`lan-room-name-${room.roomId}`}>
+                          {normalizeRoomName(room.config?.roomName || room.roomName, room.hostName)}
+                        </div>
+                        <div className="lan-room-host-sub">房主：{room.hostName}</div>
+                      </div>
                     </div>
 
                     <div className="lan-room-card-footer">

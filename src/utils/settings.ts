@@ -26,7 +26,7 @@ export interface MoveInputModeOption {
 export const MOVE_INPUT_MODES: Record<MoveInputMode, MoveInputModeOption> = {
   click: { id: 'click', name: '点击走子' },
   drag: { id: 'drag', name: '拖动走子' },
-  both: { id: 'both', name: '两者均可' },
+  both: { id: 'both', name: '拖动或点击' },
 };
 
 export interface PieceStyleOption {
@@ -62,7 +62,7 @@ export interface BoardThemePalette {
 export const BOARD_THEMES: Record<BoardThemeId, BoardThemePalette> = {
   'lichess-brown': {
     id: 'lichess-brown',
-    name: '经典棕',
+    name: '棕色',
     light: '#f0d9b5',
     dark: '#b58863',
     coordOnLight: '#9e7552',
@@ -71,7 +71,7 @@ export const BOARD_THEMES: Record<BoardThemeId, BoardThemePalette> = {
   },
   'forest-green': {
     id: 'forest-green',
-    name: '森林绿',
+    name: '绿色',
     light: '#eeeed2',
     dark: '#769656',
     coordOnLight: '#5a773d',
@@ -80,7 +80,7 @@ export const BOARD_THEMES: Record<BoardThemeId, BoardThemePalette> = {
   },
   'slate-blue': {
     id: 'slate-blue',
-    name: '石板蓝',
+    name: '蓝色',
     light: '#dee3e6',
     dark: '#8ca2ad',
     coordOnLight: '#607784',
@@ -89,7 +89,7 @@ export const BOARD_THEMES: Record<BoardThemeId, BoardThemePalette> = {
   },
   'soft-walnut': {
     id: 'soft-walnut',
-    name: '柔和灰木纹',
+    name: '灰色',
     light: '#e3dfd8',
     dark: '#9e9689',
     coordOnLight: '#6f685d',
@@ -108,25 +108,25 @@ export interface AccentColorOption {
 export const ACCENT_COLORS: Record<AccentColorId, AccentColorOption> = {
   olive: {
     id: 'olive',
-    name: '橄榄绿',
+    name: '绿色',
     primary: '#629924',
     hover: '#53841d',
   },
   indigo: {
     id: 'indigo',
-    name: '深邃靛蓝',
+    name: '蓝色',
     primary: '#4f5bd5',
     hover: '#3f4bc2',
   },
   amber: {
     id: 'amber',
-    name: '琥珀棕',
+    name: '棕色',
     primary: '#b86f18',
     hover: '#9d5d12',
   },
   teal: {
     id: 'teal',
-    name: '石板青',
+    name: '青色',
     primary: '#1f7a8c',
     hover: '#186372',
   },

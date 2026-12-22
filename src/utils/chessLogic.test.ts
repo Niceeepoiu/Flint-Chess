@@ -990,25 +990,32 @@ test('round-trips exact termination reasons through PGN headers so timeout and a
   assert.equal(resolveEndgameOutcome({ result: '1-0', termination: '黑方离开/断网，白方获胜' }, 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1')?.reason, 'abandonment');
 });
 
-test('clamps custom AI ELO and maps strength options cleanly across 800-3200', () => {
-  assert.equal(clampAiElo(100), AI_ELO_MIN);
+test('clamps custom AI ELO and maps strength options cleanly across 200-3200', () => {
+  assert.equal(AI_ELO_MIN, 200);
+  assert.equal(clampAiElo(50), 200);
   assert.equal(clampAiElo(9999), AI_ELO_MAX);
   assert.equal(clampAiElo(1532), 1532);
 
+  const beginner = mapEloToStockfishOptions(200);
   const low = mapEloToStockfishOptions(800);
   const mid = mapEloToStockfishOptions(1500);
   const high = mapEloToStockfishOptions(2200);
   const max = mapEloToStockfishOptions(3200);
 
-  assert.equal(low.limitStrength, true);
-  assert.ok(low.depth < mid.depth && mid.depth <= high.depth && high.depth <= max.depth);
-  assert.ok(low.skillLevel < mid.skillLevel && mid.skillLevel < high.skillLevel);
+  // Below 1320 relies on pure Skill Level + shallow depth instead of clamping up to UCI_Elo 1320
+  assert.equal(beginner.limitStrength, false);
+  assert.equal(beginner.skillLevel, 0);
+  assert.equal(low.limitStrength, false);
+  assert.equal(mid.limitStrength, true);
+  assert.equal(high.limitStrength, true);
+  assert.ok(beginner.depth <= low.depth && low.depth < mid.depth && mid.depth <= high.depth && high.depth <= max.depth);
+  assert.ok(beginner.skillLevel < low.skillLevel && low.skillLevel < mid.skillLevel && mid.skillLevel < high.skillLevel);
   assert.equal(max.limitStrength, false);
   assert.equal(max.skillLevel, 20);
   assert.ok(mid.uciElo >= 1320 && mid.uciElo <= 3190);
 });
 
-test('resolves LAN room colorMode labels and initial host color assignments', () => {
+test('resolves LAN room colorMode labels, initial host color assignments, and roomName defaults', () => {
   assert.equal(resolveInitialHostColor('white'), 'w');
   assert.equal(resolveInitialHostColor('black'), 'b');
   assert.equal(resolveInitialHostColor('random', () => 0.1), 'w');

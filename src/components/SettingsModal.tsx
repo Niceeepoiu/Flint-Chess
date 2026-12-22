@@ -205,7 +205,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="space-y-0.5 min-w-0">
                 <div className="text-xs font-semibold text-[var(--text-primary)]">展示对手主题</div>
                 <p className="text-[11px] text-[var(--text-muted)]">
-                  开局瞬间扫过展示对手的棋盘配色与棋子样式
+                  在开局动画及其他棋盘预览图中展示对手的棋盘主题。
                 </p>
               </div>
               <button

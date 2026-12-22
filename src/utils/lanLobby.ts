@@ -14,6 +14,7 @@ import {
   getTimeControlOption,
   hasDuplicateNickname,
   normalizeNickname,
+  normalizeRoomName,
   pruneStaleRooms,
   resolveAbandonmentResult,
   resolveInitialHostColor,
@@ -472,6 +473,7 @@ export class FlintLanRoomHost {
     const colorMode = config.colorMode ?? 'random';
     this.config = {
       ...config,
+      roomName: normalizeRoomName(config.roomName, this.hostName),
       colorMode,
       icon: config.icon ? { ...config.icon } : getDeterministicRoomIcon(this.roomId),
     };
@@ -665,19 +667,21 @@ export class FlintLanRoomHost {
         ? { ...this.config.icon }
         : getDeterministicRoomIcon(this.roomId);
     const colorMode = nextConfig.colorMode ?? 'random';
+    const roomName = normalizeRoomName(nextConfig.roomName, this.hostName);
     const sanitized: LanRoomConfig =
       nextConfig.timeControl === 'custom'
         ? (() => {
             const clamped = clampCustomTime(nextConfig);
             return {
               ...nextConfig,
+              roomName,
               colorMode,
               icon: baseIcon,
               customMinutes: clamped.minutes,
               customIncrementSec: clamped.incrementSec,
             };
           })()
-        : { ...nextConfig, colorMode, icon: baseIcon };
+        : { ...nextConfig, roomName, colorMode, icon: baseIcon };
     (this as { config: LanRoomConfig }).config = sanitized;
 
     this.applyColorModeToSeatedPlayers(colorMode);
@@ -786,6 +790,7 @@ export class FlintLanRoomHost {
     const players = this.getExistingPlayers();
     this.lobby.publishRoom({
       roomId: this.roomId,
+      roomName: normalizeRoomName(this.config.roomName, this.hostName),
       hostName: this.hostName,
       playersCount: players.length,
       spectatorsCount: this.getSpectatorsCount(),

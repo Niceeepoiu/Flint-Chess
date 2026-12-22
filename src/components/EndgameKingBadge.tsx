@@ -55,7 +55,7 @@ export const EndgameKingBadge: React.FC<EndgameKingBadgeProps> = ({
         title={title}
         data-testid="endgame-badge-winner"
         className={`endgame-king-badge ${className}`}
-        style={{ backgroundColor: '#d9920b' }}
+        style={{ backgroundColor: '#4e9624' }}
       >
         <svg
           viewBox="0 0 24 24"

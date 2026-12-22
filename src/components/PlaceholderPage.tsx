@@ -60,7 +60,7 @@ export const PlaceholderPage: React.FC<PlaceholderPageProps> = ({
                 </div>
                 <div className="home-card-body">
                   <h2 className="home-card-title">局域网 PK</h2>
-                  <p className="home-card-desc">房间大厅发现与 4 位号联机，亦或者在线观战</p>
+                  <p className="home-card-desc">发现局域网中的房间，对弈或观战</p>
                 </div>
                 <ArrowRight size={17} className="home-card-arrow" aria-hidden="true" />
               </button>

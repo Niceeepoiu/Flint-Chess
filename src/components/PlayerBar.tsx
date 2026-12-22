@@ -6,6 +6,7 @@ interface PlayerBarProps {
   name: string;
   elo: string;
   color: PieceColor;
+  unknownColor?: boolean;
   avatarUrl?: string;
   showAvatar?: boolean;
   capturedPieces: PieceType[];
@@ -41,6 +42,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   name,
   elo,
   color,
+  unknownColor = false,
   avatarUrl,
   showAvatar = false,
   capturedPieces,
@@ -96,10 +98,13 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
           </div>
         ) : (
           <span
+            data-testid={`player-color-swatch-${unknownColor ? 'random' : color}`}
             className={`inline-block w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-xs shrink-0 border ${
-              color === 'w'
-                ? 'bg-[#f7f5f2] border-[#8c8a88]'
-                : 'bg-[#2b2926] border-[#66635e]'
+              unknownColor
+                ? 'player-color-swatch-random'
+                : color === 'w'
+                  ? 'bg-[#f7f5f2] border-[#8c8a88]'
+                  : 'bg-[#2b2926] border-[#66635e]'
             } ${isTurn ? 'ring-2 ring-[var(--accent-green)] ring-offset-1 ring-offset-[var(--bg-app)]' : ''}`}
             aria-hidden="true"
           />

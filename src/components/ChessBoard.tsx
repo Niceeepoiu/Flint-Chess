@@ -908,6 +908,8 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
       ref={boardRef}
       data-testid="chess-board"
       data-interactive={interactive ? 'true' : 'false'}
+      data-dragging={dragState || rightDrag ? 'true' : 'false'}
+      data-promotion-open={pendingPromotion ? 'true' : 'false'}
       onContextMenu={(e) => e.preventDefault()}
       className="relative w-full h-full aspect-square select-none rounded-sm overflow-visible shadow-sm border border-[var(--border-subtle)]"
     >
@@ -937,8 +939,9 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
             <div
               key={square}
               data-square={square}
+              data-selected={isSelected ? 'true' : undefined}
               onMouseDown={(e) => handleSquareMouseDown(e, square, piece)}
-              className={`relative flex items-center justify-center ${cursorClass}`}
+              className={`chess-board-square relative flex items-center justify-center ${cursorClass}`}
               style={{ backgroundColor: baseBg }}
             >
               {/* Last move highlight */}

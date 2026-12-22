@@ -1052,10 +1052,24 @@ export function getBotThinkDelayMs(
   return Math.round(Math.min(maxMs, Math.max(minMs, delay)));
 }
 
-export const AI_ELO_MIN = 800;
+export const AI_ELO_MIN = 200;
 export const AI_ELO_MAX = 3200;
 export const DEFAULT_AI_ELO = 1500;
 export const AI_ELO_PRESETS = [900, 1200, 1500, 1800, 2200, 2800] as const;
+
+export interface AiDifficultyTier {
+  id: BotDifficultyLevel;
+  label: string;
+  elo: number;
+  minElo: number;
+  maxElo: number;
+}
+
+export const AI_DIFFICULTY_TIERS: AiDifficultyTier[] = [
+  { id: 'easy', label: '入门', elo: 800, minElo: AI_ELO_MIN, maxElo: 1199 },
+  { id: 'medium', label: '进阶', elo: 1500, minElo: 1200, maxElo: 1999 },
+  { id: 'hard', label: '大师', elo: 2400, minElo: 2000, maxElo: AI_ELO_MAX },
+];
 
 export function clampAiElo(raw: number): number {
   if (!Number.isFinite(raw)) return DEFAULT_AI_ELO;
@@ -1075,8 +1089,9 @@ export function mapEloToStockfishOptions(rawElo: number): StockfishStrengthOptio
   const ratio = (elo - AI_ELO_MIN) / (AI_ELO_MAX - AI_ELO_MIN);
   const skillLevel = Math.min(20, Math.max(0, Math.round(ratio * 20)));
   const uciElo = Math.min(3190, Math.max(1320, elo));
-  const limitStrength = elo < AI_ELO_MAX;
-  const depth = Math.min(15, Math.max(4, Math.round(4 + ratio * 11)));
+  // Stockfish UCI_Elo clamps at 1320, so below 1320 rely on Skill Level + shallow depth instead
+  const limitStrength = elo >= 1320 && elo < AI_ELO_MAX;
+  const depth = Math.min(15, Math.max(1, Math.round(1 + ratio * 14)));
   return {
     elo,
     limitStrength,

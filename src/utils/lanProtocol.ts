@@ -163,7 +163,17 @@ export function getDeterministicRoomIcon(roomId: string): LanRoomIcon {
 
 export type LanColorMode = 'random' | 'white' | 'black';
 
+export const ROOM_NAME_MAX_LENGTH = 24;
+
+export function normalizeRoomName(raw?: string, fallbackHostName = '房主'): string {
+  const cleaned = String(raw ?? '').trim().replace(/\s+/g, ' ').slice(0, ROOM_NAME_MAX_LENGTH);
+  if (cleaned) return cleaned;
+  const host = String(fallbackHostName ?? '').trim() || '房主';
+  return `${host} 的对局`.slice(0, ROOM_NAME_MAX_LENGTH);
+}
+
 export interface LanRoomConfig extends CustomTimeControl {
+  roomName?: string;
   timeControl: TimeControlId;
   allowChat: boolean;
   playersSeeSpectatorChat: boolean;
@@ -222,6 +232,7 @@ export interface LanClockState {
 
 export interface LanRoomInfo {
   roomId: string;
+  roomName?: string;
   hostName: string;
   playersCount: number;
   spectatorsCount: number;

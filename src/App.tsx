@@ -1,6 +1,7 @@
 import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import {
+  ArrowLeft,
   ChevronFirst,
   ChevronLast,
   ChevronLeft,
@@ -59,7 +60,11 @@ import { ToastBanner, type ToastMessage } from './components/ToastBanner';
 import { ControlTip } from './components/ControlTip';
 import { SidebarNav, type AppPage } from './components/SidebarNav';
 import { PlaceholderPage, type PlayMode } from './components/PlaceholderPage';
-import { PlayView } from './components/PlayView';
+import {
+  PlayView,
+  type ReviewReturnTarget,
+  type SavedAiGameSnapshot,
+} from './components/PlayView';
 import { LanSessionProvider } from './contexts/LanSessionContext';
 
 type RightTab = 'review' | 'analysis' | 'info';
@@ -89,6 +94,8 @@ export default function App() {
   const [importOpen, setImportOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [reviewReturnTarget, setReviewReturnTarget] = useState<ReviewReturnTarget | null>(null);
+  const [pendingAiRestore, setPendingAiRestore] = useState<SavedAiGameSnapshot | null>(null);
   const reviewedGameIdsRef = useRef<Set<string>>(new Set());
 
   // Stockfish Live Analysis state
@@ -192,6 +199,9 @@ export default function App() {
       reviewSessionRef.current++;
       setIsReviewing(false);
       sharedStockfish.stopCurrentSearch().catch(() => {});
+      if (page !== 'play') {
+        setReviewReturnTarget(null);
+      }
     }
   }, []);
 
@@ -794,6 +804,7 @@ export default function App() {
           0: { cp: 25, mate: null, depth: 0, pvUci: [], pvSan: [], multipv: 1 },
         });
         setImportOpen(false);
+        setReviewReturnTarget(null);
         setActiveTab('review');
         showToast(
           `已载入: ${title || `${parsed.metadata.white} vs ${parsed.metadata.black}`}，正在后台复盘`,
@@ -821,15 +832,36 @@ export default function App() {
     [showToast]
   );
 
-  // One-click Review jump from AI or LAN PK finished games
+  // One-click Review jump from AI or LAN PK finished games (keeps return target)
   const handleOpenReviewWithPgn = useCallback(
-    (pgn: string, title: string) => {
+    (pgn: string, title: string, returnTarget?: ReviewReturnTarget) => {
       handleLoadPgn(pgn, title, { source: 'pgn' });
+      setReviewReturnTarget(returnTarget ?? null);
       setActivePage('review');
       setIsAutoPlaying(false);
     },
     [handleLoadPgn]
   );
+
+  const handleReturnFromReview = useCallback(() => {
+    if (!reviewReturnTarget) return;
+    const target = reviewReturnTarget;
+    setIsAutoPlaying(false);
+    setImportOpen(false);
+    reviewSessionRef.current++;
+    setIsReviewing(false);
+    sharedStockfish.stopCurrentSearch().catch(() => {});
+    if (target.mode === 'ai' && target.aiSnapshot) {
+      setPendingAiRestore(target.aiSnapshot);
+    }
+    setPlayMode(target.mode);
+    setReviewReturnTarget(null);
+    setActivePage('play');
+  }, [reviewReturnTarget]);
+
+  const handleConsumeAiSnapshot = useCallback(() => {
+    setPendingAiRestore(null);
+  }, []);
 
   // Preview recommended move arrow in Review mode
   const handlePreviewBestMove = useCallback(
@@ -918,6 +950,8 @@ export default function App() {
                 moveInputMode={settings.moveInputMode}
                 showEngineArrows={settings.showEngineArrows}
                 showOpponentTheme={settings.showOpponentTheme}
+                restoreAiSnapshot={pendingAiRestore}
+                onConsumeAiSnapshot={handleConsumeAiSnapshot}
                 onChangePlayMode={setPlayMode}
                 onOpenReviewWithPgn={handleOpenReviewWithPgn}
                 onNotify={showToast}
@@ -957,6 +991,17 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                {reviewReturnTarget && (
+                  <button
+                    type="button"
+                    data-testid="review-return-btn"
+                    onClick={handleReturnFromReview}
+                    className="review-return-btn"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{reviewReturnTarget.label}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="open-import-btn"

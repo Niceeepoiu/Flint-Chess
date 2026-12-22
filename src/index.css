@@ -1480,13 +1480,39 @@
   background-color: var(--bg-app);
 }
 
+.lan-room-title-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .lan-room-host {
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 700;
   color: var(--text-primary);
+  line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.lan-room-host-sub {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lan-room-name-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 11px;
+  font-size: 13px;
 }
 
 .lan-room-stats {
@@ -1699,6 +1725,134 @@
   will-change: left, top;
 }
 
+/* ====== Lichess-style Chessboard Square Hover Highlight (pure green overlay, zero border) ====== */
+.chess-board-square::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  opacity: 0;
+  background-color: rgba(20, 85, 30, 0.3);
+  transition: opacity 90ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  [data-testid="chess-board"][data-interactive="true"]:not([data-dragging="true"]):not([data-promotion-open="true"])
+    .chess-board-square:not([data-selected="true"]):hover::after {
+    opacity: 1;
+  }
+}
+
+/* ====== Diagonal Split Black/White Swatch for Unrevealed Random Seats ====== */
+.player-color-swatch-random {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  background: linear-gradient(135deg, #222222 50%, #f5f5f5 50%);
+  border: 1px solid #8c8a88;
+}
+
+[data-theme="dark"] .player-color-swatch-random,
+.dark .player-color-swatch-random {
+  border-color: #66635e;
+}
+
+/* ====== Theme-Matched Number Input Stepper (replaces native browser spin arrows) ====== */
+input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.num-stepper {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.num-stepper > input[type="number"] {
+  width: 100%;
+  padding-right: 24px !important;
+}
+
+.num-stepper-btns {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  bottom: 1px;
+  width: 20px;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border-subtle);
+  border-radius: 0 5px 5px 0;
+  overflow: hidden;
+  background-color: var(--bg-elevated);
+}
+
+.num-stepper-btn {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.num-stepper-btn:first-child {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.num-stepper-btn:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  color: var(--accent-green);
+}
+
+.num-stepper-btn:active:not(:disabled) {
+  background-color: var(--bg-app);
+}
+
+.num-stepper-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* ====== Review Back-to-Game Return Button ====== */
+.review-return-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+
+.review-return-btn:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+}
+
 /* ====== Uniform Visual Size Compensation for Piece Styles ====== */
 /* Lichess cburnett (avgH 0.754), merida (avgH 0.828), alpha (avgH 0.784) normalized to ~0.754 visual height */
 .chess-piece-img {
@@ -1815,12 +1969,16 @@
 }
 
 .play-elo-input {
-  width: 78px;
-  height: 28px;
-  padding: 0 8px;
+  width: 96px;
+  height: 30px;
+  padding: 0 26px 0 8px;
   font-size: 12.5px;
   font-weight: 700;
   text-align: center;
+}
+
+.lan-custom-tc-stepper {
+  width: 100%;
 }
 
 .play-elo-slider {
@@ -2947,7 +3105,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px 10px 16px;
+  padding: 10px 12px 10px 14px;
   border-radius: 9px;
   background-color: var(--bg-panel);
   border: 1px solid var(--border-subtle);
@@ -2964,13 +3122,13 @@
 .flint-toast::before {
   content: '';
   position: absolute;
-  left: 5px;
+  inset-inline-start: 4px;
   top: 50%;
   transform: translateY(-50%);
-  width: 3.5px;
-  height: 56%;
-  min-height: 18px;
-  max-height: 30px;
+  width: 2.5px;
+  height: 54%;
+  min-height: 16px;
+  max-height: 26px;
   border-radius: 999px;
   background-color: var(--toast-accent);
   pointer-events: none;
