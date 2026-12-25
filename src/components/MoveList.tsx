@@ -13,6 +13,96 @@ interface MoveListProps {
   onExitVariation: () => void;
 }
 
+const BADGE_CLASSIFICATIONS = new Set([
+  'brilliant',
+  'great',
+  'book',
+  'interesting',
+  'inaccuracy',
+  'mistake',
+  'miss',
+  'blunder',
+  'forced',
+]);
+
+interface MoveCellProps {
+  move: ParsedMove | undefined;
+  isActive: boolean;
+  review: MoveReviewData | undefined;
+  activeMoveRef: React.RefObject<HTMLButtonElement | null>;
+  onSelectPly: (ply: number) => void;
+}
+
+const MoveCell = React.memo<MoveCellProps>(({ move, isActive, review, activeMoveRef, onSelectPly }) => {
+  if (!move) return <div className="px-2 py-1" />;
+  const meta = review ? CLASSIFICATION_META[review.classification] : null;
+  const showBadge = Boolean(review && meta && BADGE_CLASSIFICATIONS.has(review.classification));
+
+  return (
+    <button
+      ref={isActive ? activeMoveRef : undefined}
+      type="button"
+      onClick={() => onSelectPly(move.ply)}
+      className={`flex items-center justify-between gap-1 px-2 py-1 text-left rounded-xs text-[13px] font-mono-tabular transition-colors cursor-pointer ${
+        isActive
+          ? 'bg-[var(--accent-green)] text-white font-semibold'
+          : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+      }`}
+    >
+      <span className="truncate">{move.san}</span>
+      {review && showBadge && (
+        <ClassificationBadge classification={review.classification} size="xs" />
+      )}
+    </button>
+  );
+});
+
+interface MoveRowProps {
+  moveNumber: number;
+  white: ParsedMove | undefined;
+  black: ParsedMove | undefined;
+  whiteActive: boolean;
+  blackActive: boolean;
+  whiteReview: MoveReviewData | undefined;
+  blackReview: MoveReviewData | undefined;
+  activeMoveRef: React.RefObject<HTMLButtonElement | null>;
+  onSelectPly: (ply: number) => void;
+}
+
+const MoveRow = React.memo<MoveRowProps>(
+  ({
+    moveNumber,
+    white,
+    black,
+    whiteActive,
+    blackActive,
+    whiteReview,
+    blackReview,
+    activeMoveRef,
+    onSelectPly,
+  }) => (
+    <div className="grid grid-cols-[34px_1fr_1fr] items-center gap-1">
+      <span className="font-mono-tabular text-xs text-[var(--text-muted)] text-right pr-1.5 select-none">
+        {moveNumber}.
+      </span>
+      <MoveCell
+        move={white}
+        isActive={whiteActive}
+        review={whiteReview}
+        activeMoveRef={activeMoveRef}
+        onSelectPly={onSelectPly}
+      />
+      <MoveCell
+        move={black}
+        isActive={blackActive}
+        review={blackReview}
+        activeMoveRef={activeMoveRef}
+        onSelectPly={onSelectPly}
+      />
+    </div>
+  )
+);
+
 const MoveListInner: React.FC<MoveListProps> = ({
   moves,
   currentPly,
@@ -22,6 +112,7 @@ const MoveListInner: React.FC<MoveListProps> = ({
   onExitVariation,
 }) => {
   const activeMoveRef = useRef<HTMLButtonElement | null>(null);
+  const inMainLine = variationMoves.length === 0;
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -43,44 +134,6 @@ const MoveListInner: React.FC<MoveListProps> = ({
     }
     return out;
   }, [moves]);
-
-  const renderMoveCell = (move: ParsedMove | undefined) => {
-    if (!move) return <div className="px-2 py-1" />;
-    const isActive = variationMoves.length === 0 && currentPly === move.ply;
-    const rev = reviewByPly[move.ply];
-    const meta = rev ? CLASSIFICATION_META[rev.classification] : null;
-    const showBadge =
-      rev &&
-      [
-        'brilliant',
-        'great',
-        'book',
-        'interesting',
-        'inaccuracy',
-        'mistake',
-        'miss',
-        'blunder',
-        'forced',
-      ].includes(rev.classification);
-
-    return (
-      <button
-        ref={isActive ? activeMoveRef : undefined}
-        type="button"
-        onClick={() => onSelectPly(move.ply)}
-        className={`flex items-center justify-between gap-1 px-2 py-1 text-left rounded-xs text-[13px] font-mono-tabular transition-colors cursor-pointer ${
-          isActive
-            ? 'bg-[var(--accent-green)] text-white font-semibold'
-            : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-        }`}
-      >
-        <span className="truncate">{move.san}</span>
-        {rev && meta && showBadge && (
-          <ClassificationBadge classification={rev.classification} size="xs" />
-        )}
-      </button>
-    );
-  };
 
   return (
     <div className="flex flex-col flex-1 min-h-0 bg-[var(--bg-elevated)] rounded border border-[var(--border-subtle)] overflow-hidden">
@@ -105,13 +158,18 @@ const MoveListInner: React.FC<MoveListProps> = ({
           <div className="py-8 text-center text-xs text-[var(--text-muted)]">暂无走法记录</div>
         ) : (
           rows.map((row) => (
-            <div key={row.moveNumber} className="grid grid-cols-[34px_1fr_1fr] items-center gap-1">
-              <span className="font-mono-tabular text-xs text-[var(--text-muted)] text-right pr-1.5 select-none">
-                {row.moveNumber}.
-              </span>
-              {renderMoveCell(row.white)}
-              {renderMoveCell(row.black)}
-            </div>
+            <MoveRow
+              key={row.moveNumber}
+              moveNumber={row.moveNumber}
+              white={row.white}
+              black={row.black}
+              whiteActive={Boolean(inMainLine && row.white && currentPly === row.white.ply)}
+              blackActive={Boolean(inMainLine && row.black && currentPly === row.black.ply)}
+              whiteReview={row.white ? reviewByPly[row.white.ply] : undefined}
+              blackReview={row.black ? reviewByPly[row.black.ply] : undefined}
+              activeMoveRef={activeMoveRef}
+              onSelectPly={onSelectPly}
+            />
           ))
         )}
       </div>
@@ -120,4 +178,5 @@ const MoveListInner: React.FC<MoveListProps> = ({
 };
 
 export const MoveList = React.memo(MoveListInner);
+
 

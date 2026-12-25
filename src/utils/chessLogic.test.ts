@@ -20,6 +20,8 @@ import {
   formatEvalScore,
   generateMoveExplanation,
   getBotThinkDelayMs,
+  getPremoveTargets,
+  isValidPremoveMove,
   mapEloToStockfishOptions,
   parseChessComGames,
   parseLichessNdjson,
@@ -1025,3 +1027,38 @@ test('resolves LAN room colorMode labels, initial host color assignments, and ro
   assert.equal(formatColorModeLabel('white'), '房主执白');
   assert.equal(formatColorModeLabel('black'), '房主执黑');
 });
+
+test('computes Lichess-style pseudo-legal premove targets ignoring blockers and empty pawn captures', () => {
+  const startFen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+
+  // Pawn on e2 can premove 1 step, 2 steps, and both empty diagonals (pre-capture)
+  const pawnTargets = getPremoveTargets(startFen, 'e2', 'w').sort();
+  assert.deepEqual(pawnTargets, ['d3', 'e3', 'e4', 'f3']);
+
+  // Rook on a1 ignores own pawn on a2 and opponent pieces (full rank & file)
+  const rookTargets = getPremoveTargets(startFen, 'a1', 'w');
+  assert.equal(rookTargets.length, 14);
+  assert.ok(rookTargets.includes('a8'));
+  assert.ok(rookTargets.includes('h1'));
+  assert.equal(isValidPremoveMove(startFen, 'a1', 'a8', 'w'), true);
+  assert.equal(isValidPremoveMove(startFen, 'a1', 'a1', 'w'), false);
+
+  // Knight on g1 reaches f3, h3, e2 (even though e2 has own pawn)
+  const knightTargets = getPremoveTargets(startFen, 'g1', 'w').sort();
+  assert.deepEqual(knightTargets, ['e2', 'f3', 'h3']);
+
+  // King on e1 includes castling target squares g1 and c1
+  const kingTargets = getPremoveTargets(startFen, 'e1', 'w');
+  assert.ok(kingTargets.includes('g1'));
+  assert.ok(kingTargets.includes('c1'));
+  assert.ok(kingTargets.includes('e2'));
+
+  // Wrong color piece yields empty premove targets
+  assert.deepEqual(getPremoveTargets(startFen, 'e7', 'w'), []);
+  assert.equal(isValidPremoveMove(startFen, 'e7', 'e5', 'w'), false);
+
+  // Black pawn on e7 moves downward
+  const blackPawn = getPremoveTargets(startFen, 'e7', 'b').sort();
+  assert.deepEqual(blackPawn, ['d6', 'e5', 'e6', 'f6']);
+});
+

@@ -825,7 +825,6 @@
     background-color 165ms ease,
     border-color 165ms ease,
     transform 120ms ease;
-  will-change: background-color, border-color;
 }
 
 .home-card:hover {
@@ -866,7 +865,6 @@
     background-color 165ms ease,
     color 165ms ease,
     border-color 165ms ease;
-  will-change: background-color, border-color;
 }
 
 .home-card-secondary .home-card-icon {
@@ -950,7 +948,6 @@
     background-color 165ms ease,
     color 165ms ease,
     border-color 165ms ease;
-  will-change: background-color, color;
 }
 
 .play-mode-tab:hover {
@@ -1301,7 +1298,6 @@
     border-color 165ms ease,
     color 165ms ease,
     transform 120ms ease;
-  will-change: background-color, border-color;
 }
 
 .lan-btn:hover:not(:disabled) {
@@ -1420,7 +1416,6 @@
   text-align: left;
   cursor: pointer;
   transition: background-color 160ms ease, border-color 160ms ease, transform 120ms ease;
-  will-change: background-color, border-color;
 }
 
 .lan-room-card:hover {
@@ -1725,7 +1720,7 @@
   will-change: left, top;
 }
 
-/* ====== Lichess-style Chessboard Square Hover Highlight (pure green overlay, zero border) ====== */
+/* ====== Lichess-style Chessboard Square Hover Highlight (instant, legal targets only, zero border) ====== */
 .chess-board-square::after {
   content: '';
   position: absolute;
@@ -1734,14 +1729,18 @@
   pointer-events: none;
   opacity: 0;
   background-color: rgba(20, 85, 30, 0.3);
-  transition: opacity 90ms ease;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  [data-testid="chess-board"][data-interactive="true"]:not([data-dragging="true"]):not([data-promotion-open="true"])
-    .chess-board-square:not([data-selected="true"]):hover::after {
+  [data-testid="chess-board"][data-interactive="true"][data-has-selection="true"]:not([data-dragging="true"]):not([data-promotion-open="true"])
+    .chess-board-square[data-legal-target="true"]:hover::after {
     opacity: 1;
   }
+}
+
+/* ====== Lichess-style Premove Square Highlight (soft translucent blue-teal) ====== */
+.chess-premove-square {
+  background-color: rgba(32, 130, 158, 0.36);
 }
 
 /* ====== Diagonal Split Black/White Swatch for Unrevealed Random Seats ====== */
@@ -1829,12 +1828,13 @@ input[type="number"]::-webkit-inner-spin-button {
   cursor: default;
 }
 
-/* ====== Review Back-to-Game Return Button ====== */
+/* ====== Review Back-to-Game Return Button (strictly aligned with .lan-btn secondary style) ====== */
 .review-return-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  padding: 5px 10px;
+  padding: 5px 11px;
   border-radius: 6px;
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-elevated);
@@ -1844,13 +1844,19 @@ input[type="number"]::-webkit-inner-spin-button {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+  transition:
+    background-color 165ms ease,
+    border-color 165ms ease,
+    color 165ms ease,
+    transform 120ms ease;
 }
 
-.review-return-btn:hover {
+.review-return-btn:hover:not(:disabled) {
   background-color: var(--bg-hover);
-  border-color: var(--accent-green);
-  color: var(--accent-green);
+}
+
+.review-return-btn:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 /* ====== Uniform Visual Size Compensation for Piece Styles ====== */

@@ -17,7 +17,7 @@ export type MoveClassification =
 
 export type BoardThemeId = 'lichess-brown' | 'forest-green' | 'slate-blue' | 'soft-walnut';
 export type PieceStyleId = 'cburnett' | 'merida' | 'alpha';
-export type AccentColorId = 'olive' | 'indigo' | 'amber' | 'teal';
+export type AccentColorId = 'red' | 'yellow' | 'green' | 'blue' | 'pink';
 export type MoveInputMode = 'click' | 'drag' | 'both';
 
 export interface UserSettings {
@@ -28,6 +28,7 @@ export interface UserSettings {
   showEngineArrows: boolean;
   showOpponentTheme: boolean;
   moveInputMode: MoveInputMode;
+  enablePremove: boolean;
 }
 
 export interface GameMetadata {

@@ -116,8 +116,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          {/* 1.5 Move Input Mode */}
-          <section className="space-y-2">
+          {/* 1.5 Move Input Mode & Premove */}
+          <section className="space-y-3">
             <h3 className="text-xs font-semibold text-[var(--text-secondary)]">走子操作方式</h3>
             <div className="settings-seg-grid" role="group" aria-label="走子操作方式">
               {(Object.keys(MOVE_INPUT_MODES) as MoveInputMode[]).map((mode) => {
@@ -135,6 +135,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 );
               })}
+            </div>
+            <div className="flex items-center justify-between gap-4 pt-1">
+              <div className="space-y-0.5 min-w-0">
+                <div className="text-xs font-semibold text-[var(--text-primary)]">预走</div>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  轮到对手时可提前指定下一步走法
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                data-testid="settings-toggle-premove"
+                aria-label="开关预走"
+                aria-checked={settings.enablePremove}
+                onClick={() => onUpdateSettings({ enablePremove: !settings.enablePremove })}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                  settings.enablePremove ? 'bg-[var(--accent-green)]' : 'bg-[var(--border-subtle)]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                    settings.enablePremove ? 'translate-x-4.5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
             </div>
           </section>
 
@@ -230,10 +255,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </section>
 
-          {/* 4. Accent Color */}
+          {/* 4. Theme Color */}
           <section className="space-y-2">
-            <h3 className="text-xs font-semibold text-[var(--text-secondary)]">主题强调色</h3>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <h3 className="text-xs font-semibold text-[var(--text-secondary)]">主题色</h3>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               {(Object.keys(ACCENT_COLORS) as AccentColorId[]).map((id) => {
                 const opt = ACCENT_COLORS[id];
                 const active = settings.accentColor === id;
@@ -241,16 +266,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <button
                     key={id}
                     type="button"
+                    data-testid={`accent-color-option-${id}`}
                     aria-pressed={active}
                     onClick={() => onUpdateSettings({ accentColor: id })}
-                    className={`flex items-center gap-2 p-2 rounded border text-left transition-colors duration-150 cursor-pointer ${
+                    className={`flex items-center justify-center gap-1.5 p-2 rounded border text-left transition-colors duration-150 cursor-pointer ${
                       active
                         ? 'border-[var(--accent-green)] bg-[var(--bg-elevated)] ring-1 ring-[var(--accent-green)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-app)] hover:bg-[var(--bg-hover)]'
                     }`}
                   >
                     <span
-                      className="w-4 h-4 rounded-full shrink-0 border border-black/15"
+                      className="w-3.5 h-3.5 rounded-full shrink-0 border border-black/15"
                       style={{ backgroundColor: opt.primary }}
                     />
                     <span className="text-xs font-medium text-[var(--text-primary)] truncate">

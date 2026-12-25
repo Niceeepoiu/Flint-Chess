@@ -12,10 +12,11 @@ export const DEFAULT_SETTINGS: UserSettings = {
   theme: 'light',
   boardTheme: 'lichess-brown',
   pieceStyle: 'cburnett',
-  accentColor: 'olive',
+  accentColor: 'green',
   showEngineArrows: true,
   showOpponentTheme: true,
   moveInputMode: 'both',
+  enablePremove: true,
 };
 
 export interface MoveInputModeOption {
@@ -106,30 +107,43 @@ export interface AccentColorOption {
 }
 
 export const ACCENT_COLORS: Record<AccentColorId, AccentColorOption> = {
-  olive: {
-    id: 'olive',
+  red: {
+    id: 'red',
+    name: '红色',
+    primary: '#cf4a43',
+    hover: '#b83d37',
+  },
+  yellow: {
+    id: 'yellow',
+    name: '黄色',
+    primary: '#c99318',
+    hover: '#b07f12',
+  },
+  green: {
+    id: 'green',
     name: '绿色',
     primary: '#629924',
     hover: '#53841d',
   },
-  indigo: {
-    id: 'indigo',
+  blue: {
+    id: 'blue',
     name: '蓝色',
-    primary: '#4f5bd5',
-    hover: '#3f4bc2',
+    primary: '#4d8fd6',
+    hover: '#3b7cc4',
   },
-  amber: {
-    id: 'amber',
-    name: '棕色',
-    primary: '#b86f18',
-    hover: '#9d5d12',
+  pink: {
+    id: 'pink',
+    name: '粉色',
+    primary: '#d66292',
+    hover: '#bf4e7e',
   },
-  teal: {
-    id: 'teal',
-    name: '青色',
-    primary: '#1f7a8c',
-    hover: '#186372',
-  },
+};
+
+const LEGACY_ACCENT_MAP: Record<string, AccentColorId> = {
+  olive: 'green',
+  indigo: 'blue',
+  amber: 'yellow',
+  teal: 'blue',
 };
 
 export function loadUserSettings(): UserSettings {
@@ -137,7 +151,15 @@ export function loadUserSettings(): UserSettings {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<UserSettings>;
+    const parsed = JSON.parse(raw) as Partial<UserSettings> & { accentColor?: string };
+    const rawAccent = parsed.accentColor;
+    const resolvedAccent: AccentColorId =
+      rawAccent && rawAccent in ACCENT_COLORS
+        ? (rawAccent as AccentColorId)
+        : rawAccent && rawAccent in LEGACY_ACCENT_MAP
+          ? LEGACY_ACCENT_MAP[rawAccent]
+          : DEFAULT_SETTINGS.accentColor;
+
     return {
       theme: parsed.theme === 'dark' ? 'dark' : 'light',
       boardTheme:
@@ -148,10 +170,7 @@ export function loadUserSettings(): UserSettings {
         parsed.pieceStyle && parsed.pieceStyle in PIECE_STYLES
           ? parsed.pieceStyle
           : DEFAULT_SETTINGS.pieceStyle,
-      accentColor:
-        parsed.accentColor && parsed.accentColor in ACCENT_COLORS
-          ? parsed.accentColor
-          : DEFAULT_SETTINGS.accentColor,
+      accentColor: resolvedAccent,
       showEngineArrows:
         typeof parsed.showEngineArrows === 'boolean'
           ? parsed.showEngineArrows
@@ -164,6 +183,10 @@ export function loadUserSettings(): UserSettings {
         parsed.moveInputMode && parsed.moveInputMode in MOVE_INPUT_MODES
           ? parsed.moveInputMode
           : DEFAULT_SETTINGS.moveInputMode,
+      enablePremove:
+        typeof parsed.enablePremove === 'boolean'
+          ? parsed.enablePremove
+          : DEFAULT_SETTINGS.enablePremove,
     };
   } catch {
     return DEFAULT_SETTINGS;

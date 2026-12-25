@@ -74,7 +74,7 @@ export function preloadCburnettPieces(): void {
 /**
  * Standard Lichess SVG chess piece component supporting cburnett, merida, and alpha sets via context.
  */
-export const ChessPieceSvg: React.FC<PieceIconProps> = ({
+const ChessPieceSvgInner: React.FC<PieceIconProps> = ({
   color,
   type,
   className = 'w-full h-full',
@@ -95,3 +95,5 @@ export const ChessPieceSvg: React.FC<PieceIconProps> = ({
     />
   );
 };
+
+export const ChessPieceSvg = React.memo(ChessPieceSvgInner);

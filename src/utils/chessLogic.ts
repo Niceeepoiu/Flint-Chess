@@ -1100,3 +1100,154 @@ export function mapEloToStockfishOptions(rawElo: number): StockfishStrengthOptio
     depth,
   };
 }
+
+const PREMOVE_FILES = 'abcdefgh';
+
+function coordsToSq(fileIdx: number, rankIdx: number): string | null {
+  if (fileIdx < 0 || fileIdx > 7 || rankIdx < 0 || rankIdx > 7) return null;
+  return `${PREMOVE_FILES[fileIdx]}${rankIdx + 1}`;
+}
+
+function getPieceFromFenBoard(
+  fen: string,
+  square: string
+): { color: PieceColor; type: PieceType } | null {
+  if (!square || square.length !== 2) return null;
+  const targetFile = PREMOVE_FILES.indexOf(square[0]);
+  const targetRank = Number(square[1]);
+  if (targetFile < 0 || targetRank < 1 || targetRank > 8) return null;
+
+  const boardPart = fen.split(' ')[0];
+  if (!boardPart) return null;
+  const ranks = boardPart.split('/');
+  if (ranks.length !== 8) return null;
+
+  const rowStr = ranks[8 - targetRank];
+  if (!rowStr) return null;
+  let file = 0;
+  for (const ch of rowStr) {
+    if (ch >= '1' && ch <= '8') {
+      file += Number(ch);
+    } else {
+      if (file === targetFile) {
+        const lower = ch.toLowerCase() as PieceType;
+        if (lower === 'p' || lower === 'n' || lower === 'b' || lower === 'r' || lower === 'q' || lower === 'k') {
+          return {
+            color: ch === ch.toUpperCase() ? 'w' : 'b',
+            type: lower,
+          };
+        }
+        return null;
+      }
+      file++;
+    }
+    if (file > targetFile) break;
+  }
+  return null;
+}
+
+/**
+ * Computes Lichess-style pseudo-legal premove destination squares for a player's own piece.
+ * Ignores blockers, pins, checks, and whether diagonal pawn destinations currently hold an enemy piece.
+ */
+export function getPremoveTargets(
+  fen: string,
+  fromSquare: string,
+  playerColor: PieceColor
+): string[] {
+  const piece = getPieceFromFenBoard(fen, fromSquare);
+  if (!piece || piece.color !== playerColor) return [];
+
+  const fileIdx = PREMOVE_FILES.indexOf(fromSquare[0]);
+  const rankIdx = Number(fromSquare[1]) - 1;
+  const targets = new Set<string>();
+
+  const add = (f: number, r: number) => {
+    const sq = coordsToSq(f, r);
+    if (sq && sq !== fromSquare) targets.add(sq);
+  };
+
+  const addRay = (df: number, dr: number) => {
+    let f = fileIdx + df;
+    let r = rankIdx + dr;
+    while (f >= 0 && f <= 7 && r >= 0 && r <= 7) {
+      add(f, r);
+      f += df;
+      r += dr;
+    }
+  };
+
+  switch (piece.type) {
+    case 'p': {
+      const dir = playerColor === 'w' ? 1 : -1;
+      const startRank = playerColor === 'w' ? 1 : 6;
+      add(fileIdx, rankIdx + dir);
+      if (rankIdx === startRank) {
+        add(fileIdx, rankIdx + dir * 2);
+      }
+      add(fileIdx - 1, rankIdx + dir);
+      add(fileIdx + 1, rankIdx + dir);
+      break;
+    }
+    case 'n': {
+      const jumps = [
+        [1, 2], [2, 1], [2, -1], [1, -2],
+        [-1, -2], [-2, -1], [-2, 1], [-1, 2],
+      ];
+      for (const [df, dr] of jumps) add(fileIdx + df, rankIdx + dr);
+      break;
+    }
+    case 'b': {
+      addRay(1, 1);
+      addRay(1, -1);
+      addRay(-1, 1);
+      addRay(-1, -1);
+      break;
+    }
+    case 'r': {
+      addRay(1, 0);
+      addRay(-1, 0);
+      addRay(0, 1);
+      addRay(0, -1);
+      break;
+    }
+    case 'q': {
+      addRay(1, 0);
+      addRay(-1, 0);
+      addRay(0, 1);
+      addRay(0, -1);
+      addRay(1, 1);
+      addRay(1, -1);
+      addRay(-1, 1);
+      addRay(-1, -1);
+      break;
+    }
+    case 'k': {
+      for (let df = -1; df <= 1; df++) {
+        for (let dr = -1; dr <= 1; dr++) {
+          if (df !== 0 || dr !== 0) add(fileIdx + df, rankIdx + dr);
+        }
+      }
+      // Allow castling premove targets from the king's home square
+      const homeRank = playerColor === 'w' ? 0 : 7;
+      if (fileIdx === 4 && rankIdx === homeRank) {
+        add(6, homeRank);
+        add(2, homeRank);
+      }
+      break;
+    }
+  }
+
+  return Array.from(targets);
+}
+
+export function isValidPremoveMove(
+  fen: string,
+  fromSquare: string,
+  toSquare: string,
+  playerColor: PieceColor
+): boolean {
+  if (!fromSquare || !toSquare || fromSquare === toSquare) return false;
+  return getPremoveTargets(fen, fromSquare, playerColor).includes(toSquare);
+}
+

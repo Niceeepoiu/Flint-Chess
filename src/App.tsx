@@ -146,7 +146,7 @@ export default function App() {
     root.dataset.theme = settings.theme;
     root.classList.toggle('dark', settings.theme === 'dark');
 
-    const accent = ACCENT_COLORS[settings.accentColor] || ACCENT_COLORS.olive;
+    const accent = ACCENT_COLORS[settings.accentColor] || ACCENT_COLORS.green;
     root.style.setProperty('--accent-primary', accent.primary);
     root.style.setProperty('--accent-primary-hover', accent.hover);
   }, [settings.theme, settings.accentColor]);
@@ -950,6 +950,7 @@ export default function App() {
                 moveInputMode={settings.moveInputMode}
                 showEngineArrows={settings.showEngineArrows}
                 showOpponentTheme={settings.showOpponentTheme}
+                enablePremove={settings.enablePremove}
                 restoreAiSnapshot={pendingAiRestore}
                 onConsumeAiSnapshot={handleConsumeAiSnapshot}
                 onChangePlayMode={setPlayMode}

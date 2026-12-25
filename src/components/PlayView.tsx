@@ -129,6 +129,7 @@ interface PlayViewProps {
   moveInputMode: MoveInputMode;
   showEngineArrows: boolean;
   showOpponentTheme: boolean;
+  enablePremove?: boolean;
   restoreAiSnapshot?: SavedAiGameSnapshot | null;
   onConsumeAiSnapshot?: () => void;
   onChangePlayMode: (mode: PlayMode) => void;
@@ -254,6 +255,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   moveInputMode,
   showEngineArrows,
   showOpponentTheme,
+  enablePremove = true,
   restoreAiSnapshot = null,
   onConsumeAiSnapshot,
   onChangePlayMode,
@@ -283,6 +285,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const aiSessionRef = useRef(0);
   const aiDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [aiUndoAvailable, setAiUndoAvailable] = useState(false);
+  const [aiUndoSeq, setAiUndoSeq] = useState(0);
 
   const clearAiDelayTimer = useCallback(() => {
     if (aiDelayTimerRef.current) {
@@ -771,6 +774,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     setAiMoves(historyVerbose.map((m) => m.san));
     setAiLastMove(prevMove ? { from: prevMove.from, to: prevMove.to } : null);
     setAiUndoAvailable(false);
+    setAiUndoSeq((n) => n + 1);
   }, [aiStarted, aiResultText, aiMoves.length, aiUndoAvailable, aiPlayerColor, clearAiDelayTimer]);
 
   const handleAiBoardMove = useCallback(
@@ -901,6 +905,41 @@ export const PlayView: React.FC<PlayViewProps> = ({
     () => computeMaterialFromFen(roomSnapshot?.fen || new Chess().fen()),
     [roomSnapshot?.fen]
   );
+
+  // Memoize endgame outcomes and last move object so 100ms clock ticks never trigger ChessBoard re-renders
+  const aiEndgameOutcomeMemo = useMemo(
+    () => buildEndgameOutcome(aiResultCode, aiEndgameReason),
+    [aiResultCode, aiEndgameReason]
+  );
+  const lanResultCode = roomSnapshot?.resultCode ?? '*';
+  const lanResultReason = roomSnapshot?.resultReason ?? null;
+  const lanEndgameOutcomeMemo = useMemo(
+    () => buildEndgameOutcome(lanResultCode, lanResultReason),
+    [lanResultCode, lanResultReason]
+  );
+  const lanLastMoveRaw =
+    roomSnapshot && roomSnapshot.moves.length > 0
+      ? roomSnapshot.moves[roomSnapshot.moves.length - 1]
+      : null;
+  const lanLastMoveFrom = lanLastMoveRaw?.from ?? null;
+  const lanLastMoveTo = lanLastMoveRaw?.to ?? null;
+  const lanLastMoveObj = useMemo(
+    () =>
+      lanLastMoveFrom && lanLastMoveTo
+        ? { from: lanLastMoveFrom, to: lanLastMoveTo }
+        : null,
+    [lanLastMoveFrom, lanLastMoveTo]
+  );
+
+  const prevLanMoveCountRef = useRef(0);
+  const [lanUndoSeq, setLanUndoSeq] = useState(0);
+  const lanMoveCount = roomSnapshot?.moves.length ?? 0;
+  useEffect(() => {
+    if (lanMoveCount < prevLanMoveCountRef.current) {
+      setLanUndoSeq((n) => n + 1);
+    }
+    prevLanMoveCountRef.current = lanMoveCount;
+  }, [lanMoveCount]);
 
   const handleCopyRoomCode = (code: string) => {
     navigator.clipboard?.writeText(code).catch(() => {});
@@ -1509,7 +1548,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     const tcOpt = getTimeControlOption(aiTimeControl, aiCustomSpec);
     const whiteClockText = formatClockMs(aiWhiteMs, tcOpt.unlimited);
     const blackClockText = formatClockMs(aiBlackMs, tcOpt.unlimited);
-    const aiEndgameOutcome = buildEndgameOutcome(aiResultCode, aiEndgameReason);
+    const aiEndgameOutcome = aiEndgameOutcomeMemo;
 
     return (
       <section className="play-workspace" aria-label="人机对战" data-testid="page-play">
@@ -1535,6 +1574,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 flipped={flipped}
                 boardTheme={boardTheme}
                 moveInputMode={moveInputMode}
+                enablePremove={enablePremove}
+                premoveColor={aiPlayerColor}
+                isGameActive={aiStarted && !aiResultText}
+                premoveResetKey={aiUndoSeq}
                 interactive={aiStarted && !aiResultText && !aiThinking && turn === aiPlayerColor}
                 lastMove={aiLastMove}
                 endgameOutcome={aiEndgameOutcome}
@@ -1955,10 +1998,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
     const isHost = selfInfo.peerId === roomSnapshot.hostPeerId;
     const isPreGame = isWaitingPhase && roomSnapshot.moves.length === 0 && !roomSnapshot.resultText;
     const canEditRoomConfig = isHost && isPreGame;
-    const lanEndgameOutcome = buildEndgameOutcome(
-      roomSnapshot.resultCode,
-      roomSnapshot.resultReason ?? null
-    );
+    const lanEndgameOutcome = lanEndgameOutcomeMemo;
 
     // Compute smooth live remaining clock values without mutating snapshot
     const elapsedSinceTick =
@@ -2235,8 +2275,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   flipped={flipped}
                   boardTheme={boardTheme}
                   moveInputMode={moveInputMode}
+                  enablePremove={enablePremove}
+                  premoveColor={selfInfo.role === 'player' ? selfInfo.color ?? null : null}
+                  isGameActive={isPlayingPhase && !roomSnapshot.resultText}
+                  premoveResetKey={lanUndoSeq}
                   interactive={canMove}
-                  lastMove={lastLanMove ? { from: lastLanMove.from, to: lastLanMove.to } : null}
+                  lastMove={lanLastMoveObj}
                   engineArrows={spectatorArrows}
                   showBestMoveArrow={spectatorArrows.length > 0}
                   classification={
