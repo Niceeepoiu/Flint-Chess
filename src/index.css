@@ -1729,6 +1729,8 @@
   pointer-events: none;
   opacity: 0;
   background-color: rgba(20, 85, 30, 0.3);
+  border: 0;
+  box-shadow: none;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -1738,9 +1740,90 @@
   }
 }
 
-/* ====== Lichess-style Premove Square Highlight (soft translucent blue-teal) ====== */
+/* ====== Exact Lichess Premove Overlays (translucent navy blue blends naturally over light/dark/last-move) ====== */
 .chess-premove-square {
-  background-color: rgba(32, 130, 158, 0.36);
+  background-color: rgba(20, 30, 85, 0.5);
+}
+
+.chess-premove-dot {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 20;
+  background: radial-gradient(rgba(20, 30, 85, 0.5) 19%, rgba(0, 0, 0, 0) 20%);
+}
+
+.chess-premove-ring {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 20;
+  background: radial-gradient(transparent 0%, transparent 79%, rgba(20, 30, 85, 0.5) 80%);
+}
+
+/* ====== Custom Self-Play / Free Study Panel Styles ====== */
+.custom-io-textarea {
+  width: 100%;
+  min-height: 76px;
+  max-height: 140px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  resize: vertical;
+  outline: none;
+}
+
+.custom-io-textarea:focus {
+  border-color: var(--accent-green);
+}
+
+.custom-error-text {
+  font-size: 11.5px;
+  color: #cf4a43;
+  line-height: 1.4;
+}
+
+.custom-action-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.custom-move-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.custom-move-btn:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+}
+
+.custom-move-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.custom-nav-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
 }
 
 /* ====== Diagonal Split Black/White Swatch for Unrevealed Random Seats ====== */
@@ -3025,14 +3108,15 @@ input[type="number"]::-webkit-inner-spin-button {
 }
 
 .animate-arrow-in {
-  animation: arrowFadeIn 140ms ease-out 0ms both;
-  transition-delay: 0ms;
+  animation: none;
+  transition: none;
 }
 
 [data-testid="engine-arrows-group"],
 [data-testid="engine-arrows-group"] path {
-  animation-delay: 0ms !important;
-  transition-delay: 0ms !important;
+  animation: none !important;
+  transition: none !important;
+  filter: none !important;
 }
 
 .animate-piece-in {

@@ -1251,3 +1251,173 @@ export function isValidPremoveMove(
   return getPremoveTargets(fen, fromSquare, playerColor).includes(toSquare);
 }
 
+export const STANDARD_START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+
+export interface ParsedCustomPosition {
+  kind: 'fen' | 'pgn';
+  initialFen: string;
+  currentFen: string;
+  moves: ParsedMove[];
+  pgn: string;
+}
+
+/**
+ * Builds a valid PGN string supporting arbitrary starting FEN positions via SetUp/FEN headers.
+ */
+export function buildCustomGamePgn(opts: {
+  initialFen?: string;
+  movesSan: string[];
+  event?: string;
+  white?: string;
+  black?: string;
+  result?: '1-0' | '0-1' | '1/2-1/2' | '*';
+  date?: string;
+}): string {
+  const startFen = (opts.initialFen || STANDARD_START_FEN).trim() || STANDARD_START_FEN;
+  const chess = startFen === STANDARD_START_FEN ? new Chess() : new Chess(startFen);
+
+  for (const san of opts.movesSan) {
+    try {
+      chess.move(san);
+    } catch {
+      break;
+    }
+  }
+
+  const dateStr = opts.date || new Date().toISOString().slice(0, 10).replace(/-/g, '.');
+  const result: '1-0' | '0-1' | '1/2-1/2' | '*' = opts.result ?? '*';
+  chess.header('Event', opts.event || '自定义推演');
+  chess.header('Site', 'Flint Chess');
+  chess.header('Date', dateStr);
+  chess.header('White', opts.white || '白方');
+  chess.header('Black', opts.black || '黑方');
+  chess.header('Result', result);
+  if (startFen !== STANDARD_START_FEN) {
+    chess.header('SetUp', '1');
+    chess.header('FEN', startFen);
+  }
+
+  return chess.pgn();
+}
+
+/**
+ * Parses pasted custom FEN or PGN text into a playable initial position and move history.
+ * Throws clear Chinese error messages on invalid syntax.
+ */
+export function parseCustomPositionInput(rawInput: string): ParsedCustomPosition {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    throw new Error('请输入有效的 FEN 或 PGN 内容');
+  }
+
+  const isSingleLine = !trimmed.includes('\n');
+  const looksLikeFen =
+    isSingleLine &&
+    trimmed.includes('/') &&
+    !trimmed.startsWith('[') &&
+    !/\d+\./.test(trimmed);
+
+  if (looksLikeFen) {
+    const parts = trimmed.split(/\s+/);
+    let normalizedFen = trimmed;
+    if (parts.length === 4) {
+      normalizedFen = `${trimmed} 0 1`;
+    }
+    try {
+      const fenChess = new Chess(normalizedFen);
+      const validFen = fenChess.fen();
+      return {
+        kind: 'fen',
+        initialFen: validFen,
+        currentFen: validFen,
+        moves: [],
+        pgn: buildCustomGamePgn({ initialFen: validFen, movesSan: [] }),
+      };
+    } catch {
+      throw new Error('FEN 格式无效，请检查棋盘布局、行棋方、易位权或王的数量');
+    }
+  }
+
+  const pgnChess = new Chess();
+  try {
+    pgnChess.loadPgn(trimmed, { strict: false });
+  } catch {
+    throw new Error('无法识别该 FEN 或 PGN 格式，请检查内容后重试');
+  }
+
+  const headers = pgnChess.header();
+  const initialFen =
+    headers['FEN'] && (headers['SetUp'] === '1' || headers['FEN'].trim())
+      ? headers['FEN'].trim()
+      : STANDARD_START_FEN;
+
+  const history = pgnChess.history({ verbose: true }) as Move[];
+
+  // Allow header-only PGN containing a valid FEN
+  if (history.length === 0) {
+    if (headers['FEN']) {
+      try {
+        const fenChess = new Chess(initialFen);
+        const validFen = fenChess.fen();
+        return {
+          kind: 'fen',
+          initialFen: validFen,
+          currentFen: validFen,
+          moves: [],
+          pgn: buildCustomGamePgn({ initialFen: validFen, movesSan: [] }),
+        };
+      } catch {
+        throw new Error('PGN 头中的 FEN 格式无效，请检查后重试');
+      }
+    }
+    throw new Error('未检测到有效 FEN 局面或 PGN 走法');
+  }
+
+  let replay: Chess;
+  try {
+    replay = initialFen === STANDARD_START_FEN ? new Chess() : new Chess(initialFen);
+  } catch {
+    throw new Error('PGN 中的初始 FEN 无效，请检查后重试');
+  }
+
+  const moves: ParsedMove[] = [];
+  for (let i = 0; i < history.length; i++) {
+    const h = history[i];
+    const fenBefore = replay.fen();
+    const moveObj = replay.move(h.san);
+    const fenAfter = replay.fen();
+    moves.push({
+      ply: i + 1,
+      moveNumber: Math.floor(i / 2) + 1,
+      color: moveObj.color,
+      san: moveObj.san,
+      uci: `${moveObj.from}${moveObj.to}${moveObj.promotion ?? ''}`,
+      from: moveObj.from,
+      to: moveObj.to,
+      piece: moveObj.piece,
+      captured: moveObj.captured,
+      promotion: moveObj.promotion,
+      flags: moveObj.flags,
+      fen: fenAfter,
+      fenBefore,
+      isCheck: replay.inCheck(),
+      isCheckmate: replay.isCheckmate(),
+    });
+  }
+
+  return {
+    kind: 'pgn',
+    initialFen: initialFen === STANDARD_START_FEN ? STANDARD_START_FEN : new Chess(initialFen).fen(),
+    currentFen: replay.fen(),
+    moves,
+    pgn: buildCustomGamePgn({
+      initialFen,
+      movesSan: moves.map((m) => m.san),
+      white: headers['White'] || '白方',
+      black: headers['Black'] || '黑方',
+      event: headers['Event'] || '自定义推演',
+    }),
+  };
+}
+
+

@@ -1,9 +1,9 @@
 import React from 'react';
-import { ArrowRight, Cpu, History, Info, Users } from 'lucide-react';
+import { ArrowRight, Cpu, Edit3, History, Info, Users } from 'lucide-react';
 import type { AppPage } from './SidebarNav';
 import { FlintLogoMark } from './FlintLogoMark';
 
-export type PlayMode = 'ai' | 'lan';
+export type PlayMode = 'ai' | 'lan' | 'custom';
 
 interface PlaceholderPageProps {
   page: Exclude<AppPage, 'review' | 'play'>;
@@ -70,7 +70,7 @@ export const PlaceholderPage: React.FC<PlaceholderPageProps> = ({
           {/* Secondary Utility Section */}
           <div className="home-section">
             <span className="home-section-label">复盘与分析</span>
-            <div className="home-grid-secondary is-single">
+            <div className="home-grid-secondary">
               <button
                 type="button"
                 className="home-card home-card-secondary"
@@ -83,6 +83,22 @@ export const PlaceholderPage: React.FC<PlaceholderPageProps> = ({
                 <div className="home-card-body">
                   <h2 className="home-card-title">复盘</h2>
                   <p className="home-card-desc">导入对局、逐着评分与引擎剖析</p>
+                </div>
+                <ArrowRight size={16} className="home-card-arrow" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                className="home-card home-card-secondary"
+                data-testid="home-card-custom"
+                onClick={() => onOpenPlayMode('custom')}
+              >
+                <div className="home-card-icon" aria-hidden="true">
+                  <Edit3 size={19} />
+                </div>
+                <div className="home-card-body">
+                  <h2 className="home-card-title">自定义推演</h2>
+                  <p className="home-card-desc">导入 FEN / PGN 或自己跟自己下</p>
                 </div>
                 <ArrowRight size={16} className="home-card-arrow" aria-hidden="true" />
               </button>

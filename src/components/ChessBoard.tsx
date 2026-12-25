@@ -384,23 +384,116 @@ const BoardSquare = React.memo<BoardSquareProps>(
           />
         )}
         {legalHintType === 'premove-dot' && (
-          <div
-            data-premove-hint="true"
-            className="w-[28%] h-[28%] rounded-full z-20 pointer-events-none"
-            style={{ backgroundColor: 'rgba(20, 85, 130, 0.42)' }}
-          />
+          <div data-premove-hint="true" className="chess-premove-dot" />
         )}
         {legalHintType === 'premove-ring' && (
-          <div
-            data-premove-hint="true"
-            className="absolute inset-1 rounded-full border-[5px] z-20 pointer-events-none"
-            style={{ borderColor: 'rgba(20, 85, 130, 0.45)' }}
-          />
+          <div data-premove-hint="true" className="chess-premove-ring" />
         )}
       </div>
     );
   }
 );
+
+interface EngineArrowsLayerProps {
+  arrows: EngineArrow[];
+  flipped: boolean;
+}
+
+const EngineArrowsLayer = React.memo<EngineArrowsLayerProps>(({ arrows, flipped }) => {
+  if (arrows.length === 0) return null;
+  return (
+    <svg
+      viewBox="0 0 800 800"
+      className="absolute inset-0 w-full h-full pointer-events-none z-25"
+      aria-hidden="true"
+    >
+      <g data-testid="engine-arrows-group">
+        {arrows.map((arrow) => {
+          const style = getEngineArrowStyle(arrow.pvIndex);
+          const d = buildArrowPath(arrow.from, arrow.to, flipped, style, arrow.pvIndex);
+          return (
+            <path
+              key={`pv-${arrow.pvIndex}-${arrow.from}-${arrow.to}`}
+              data-testid="engine-arrow"
+              data-pv={arrow.pvIndex}
+              d={d}
+              fill={style.fill}
+              fillOpacity={style.fillOpacity}
+              stroke={style.stroke}
+              strokeWidth={style.strokeWidth}
+              strokeLinejoin="round"
+              style={{ paintOrder: 'stroke fill' }}
+            />
+          );
+        })}
+      </g>
+    </svg>
+  );
+});
+
+interface UserArrowsLayerProps {
+  userArrows: UserArrow[];
+  rightDrag: {
+    from: string;
+    to: string | null;
+    color: UserAnnotationColor;
+    highlightColor: UserAnnotationColor;
+  } | null;
+  flipped: boolean;
+}
+
+const UserArrowsLayer = React.memo<UserArrowsLayerProps>(({ userArrows, rightDrag, flipped }) => {
+  const showPreview = Boolean(rightDrag && rightDrag.to && rightDrag.to !== rightDrag.from);
+  if (userArrows.length === 0 && !showPreview) return null;
+
+  return (
+    <svg
+      viewBox="0 0 800 800"
+      className="absolute inset-0 w-full h-full pointer-events-none z-28"
+      aria-hidden="true"
+    >
+      <g data-testid="user-arrows-group">
+        {userArrows.map((arrow) => {
+          const style = USER_ARROW_STYLES[arrow.color];
+          const d = buildArrowPath(arrow.from, arrow.to, flipped, style, 1);
+          return (
+            <path
+              key={`user-${arrow.from}-${arrow.to}-${arrow.color}`}
+              data-testid="user-arrow"
+              data-from={arrow.from}
+              data-to={arrow.to}
+              data-color={arrow.color}
+              d={d}
+              fill={style.fill}
+              fillOpacity={style.fillOpacity}
+              stroke={style.stroke}
+              strokeWidth={style.strokeWidth}
+              strokeLinejoin="round"
+              style={{ paintOrder: 'stroke fill' }}
+            />
+          );
+        })}
+
+        {showPreview && rightDrag && rightDrag.to && (() => {
+          const style = USER_ARROW_STYLES[rightDrag.color];
+          const d = buildArrowPath(rightDrag.from, rightDrag.to, flipped, style, 1);
+          return (
+            <path
+              data-testid="user-arrow-preview"
+              d={d}
+              fill={style.fill}
+              fillOpacity={style.fillOpacity * 0.72}
+              stroke={style.stroke}
+              strokeWidth={style.strokeWidth}
+              strokeLinejoin="round"
+              style={{ paintOrder: 'stroke fill' }}
+            />
+          );
+        })()}
+      </g>
+    </svg>
+  );
+});
 
 const ChessBoardInner: React.FC<ChessBoardProps> = ({
   fen,
@@ -1339,84 +1432,11 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
         })}
       </div>
 
-      {/* Stockfish Multi-PV Engine Arrows Layer (strictly isolated from user arrows) */}
-      <svg
-        viewBox="0 0 800 800"
-        className="absolute inset-0 w-full h-full pointer-events-none z-25"
-        aria-hidden="true"
-      >
-        {visibleEngineArrows.length > 0 && (
-          <g key={fen} className="animate-arrow-in" data-testid="engine-arrows-group">
-            {visibleEngineArrows.map((arrow) => {
-              const style = getEngineArrowStyle(arrow.pvIndex);
-              const d = buildArrowPath(arrow.from, arrow.to, flipped, style, arrow.pvIndex);
-              return (
-                <path
-                  key={`pv-${arrow.pvIndex}-${arrow.from}-${arrow.to}`}
-                  data-testid="engine-arrow"
-                  data-pv={arrow.pvIndex}
-                  d={d}
-                  fill={style.fill}
-                  fillOpacity={style.fillOpacity}
-                  stroke={style.stroke}
-                  strokeWidth={style.strokeWidth}
-                  strokeLinejoin="round"
-                  style={{ paintOrder: 'stroke fill' }}
-                />
-              );
-            })}
-          </g>
-        )}
-      </svg>
+      {/* Stockfish Multi-PV Engine Arrows Layer (memoized independently, instant render, zero filter/fade) */}
+      <EngineArrowsLayer arrows={visibleEngineArrows} flipped={flipped} />
 
-      {/* User Custom Right-Click Arrows Layer (strictly isolated from engineArrows) */}
-      <svg
-        viewBox="0 0 800 800"
-        className="absolute inset-0 w-full h-full pointer-events-none z-28"
-        aria-hidden="true"
-      >
-        {(userArrows.length > 0 || (rightDrag && rightDrag.to && rightDrag.to !== rightDrag.from)) && (
-          <g data-testid="user-arrows-group">
-            {userArrows.map((arrow) => {
-              const style = USER_ARROW_STYLES[arrow.color];
-              const d = buildArrowPath(arrow.from, arrow.to, flipped, style, 1);
-              return (
-                <path
-                  key={`user-${arrow.from}-${arrow.to}-${arrow.color}`}
-                  data-testid="user-arrow"
-                  data-from={arrow.from}
-                  data-to={arrow.to}
-                  data-color={arrow.color}
-                  d={d}
-                  fill={style.fill}
-                  fillOpacity={style.fillOpacity}
-                  stroke={style.stroke}
-                  strokeWidth={style.strokeWidth}
-                  strokeLinejoin="round"
-                  style={{ paintOrder: 'stroke fill' }}
-                />
-              );
-            })}
-
-            {rightDrag && rightDrag.to && rightDrag.to !== rightDrag.from && (() => {
-              const style = USER_ARROW_STYLES[rightDrag.color];
-              const d = buildArrowPath(rightDrag.from, rightDrag.to, flipped, style, 1);
-              return (
-                <path
-                  data-testid="user-arrow-preview"
-                  d={d}
-                  fill={style.fill}
-                  fillOpacity={style.fillOpacity * 0.72}
-                  stroke={style.stroke}
-                  strokeWidth={style.strokeWidth}
-                  strokeLinejoin="round"
-                  style={{ paintOrder: 'stroke fill' }}
-                />
-              );
-            })()}
-          </g>
-        )}
-      </svg>
+      {/* User Custom Right-Click Arrows Layer (memoized independently from engineArrows) */}
+      <UserArrowsLayer userArrows={userArrows} rightDrag={rightDrag} flipped={flipped} />
 
       {/* Overflow-visible Badge Overlay Layer (prevents clipping on rank 8 / file h edges, unifies exact overhang & native scale(1) crispness) */}
       <div

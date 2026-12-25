@@ -8,7 +8,9 @@ import {
   KASPAROV_TOPALOV_PGN,
   MORPHY_OPERA_PGN,
   ORDERED_CLASSIFICATIONS,
+  STANDARD_START_FEN,
   appendUniqueGames,
+  buildCustomGamePgn,
   clampAiElo,
   classifyMove,
   computeMaterialFromFen,
@@ -24,6 +26,7 @@ import {
   isValidPremoveMove,
   mapEloToStockfishOptions,
   parseChessComGames,
+  parseCustomPositionInput,
   parseLichessNdjson,
   parsePgnGame,
   resolveEndgameOutcome,
@@ -1061,4 +1064,52 @@ test('computes Lichess-style pseudo-legal premove targets ignoring blockers and 
   const blackPawn = getPremoveTargets(startFen, 'e7', 'b').sort();
   assert.deepEqual(blackPawn, ['d6', 'e5', 'e6', 'f6']);
 });
+
+test('parses custom FEN and PGN inputs cleanly and rejects invalid syntax with Chinese errors', () => {
+  // Empty input
+  assert.throws(() => parseCustomPositionInput('   '), /请输入有效的 FEN 或 PGN 内容/);
+
+  // Full 6-field FEN
+  const fen6 = 'r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3';
+  const parsedFen = parseCustomPositionInput(fen6);
+  assert.equal(parsedFen.kind, 'fen');
+  assert.equal(parsedFen.initialFen, fen6);
+  assert.equal(parsedFen.currentFen, fen6);
+  assert.equal(parsedFen.moves.length, 0);
+
+  // 4-field FEN normalized cleanly
+  const fen4 = '8/8/8/4k3/8/8/4Q3/4K3 w - -';
+  const parsedFen4 = parseCustomPositionInput(fen4);
+  assert.equal(parsedFen4.kind, 'fen');
+  assert.equal(parsedFen4.initialFen, '8/8/8/4k3/8/8/4Q3/4K3 w - - 0 1');
+
+  // Invalid FEN throws Chinese message
+  assert.throws(() => parseCustomPositionInput('8/8/8/8/8/8/8/8 w - - 0 1'), /FEN 格式无效/);
+
+  // Standard PGN
+  const parsedPgn = parseCustomPositionInput('1. e4 e5 2. Nf3 Nc6 3. Bb5');
+  assert.equal(parsedPgn.kind, 'pgn');
+  assert.equal(parsedPgn.initialFen, STANDARD_START_FEN);
+  assert.equal(parsedPgn.moves.length, 5);
+  assert.equal(parsedPgn.moves[4].san, 'Bb5');
+
+  // Build & re-parse PGN starting from a custom FEN
+  const customPgn = buildCustomGamePgn({
+    initialFen: fen6,
+    movesSan: ['Bb5', 'a6'],
+    event: '自定义开局',
+  });
+  assert.ok(customPgn.includes('[SetUp "1"]'));
+  assert.ok(customPgn.includes(`[FEN "${fen6}"]`));
+  const reparsed = parseCustomPositionInput(customPgn);
+  assert.equal(reparsed.kind, 'pgn');
+  assert.equal(reparsed.initialFen, fen6);
+  assert.equal(reparsed.moves.length, 2);
+  assert.equal(reparsed.moves[0].san, 'Bb5');
+  assert.equal(reparsed.moves[1].san, 'a6');
+
+  // Invalid PGN throws Chinese message
+  assert.throws(() => parseCustomPositionInput('not a valid chess input'), /无法识别|未检测到/);
+});
+
 

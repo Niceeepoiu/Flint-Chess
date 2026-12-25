@@ -8,6 +8,7 @@ import {
   Clock,
   Copy,
   Cpu,
+  Edit3,
   Eye,
   Flag,
   Handshake,
@@ -97,6 +98,7 @@ import { EvalBar } from './EvalBar';
 import { MoveList } from './MoveList';
 import { OpponentThemeSweepOverlay } from './OpponentThemeSweepOverlay';
 import { PlayerBar } from './PlayerBar';
+import { CustomPlayPanel } from './CustomPlayPanel';
 import type { PlayMode } from './PlaceholderPage';
 
 export interface SavedAiGameSnapshot {
@@ -133,7 +135,12 @@ interface PlayViewProps {
   restoreAiSnapshot?: SavedAiGameSnapshot | null;
   onConsumeAiSnapshot?: () => void;
   onChangePlayMode: (mode: PlayMode) => void;
-  onOpenReviewWithPgn: (pgn: string, title: string, returnTarget?: ReviewReturnTarget) => void;
+  onOpenReviewWithPgn: (
+    pgn: string,
+    title: string,
+    returnTarget?: ReviewReturnTarget,
+    initialTab?: 'review' | 'analysis'
+  ) => void;
   onNotify: (text: string, type?: 'error' | 'success' | 'info') => void;
 }
 
@@ -1534,9 +1541,35 @@ export const PlayView: React.FC<PlayViewProps> = ({
           <span>局域网 PK</span>
           {roomSnapshot && <span className="play-tab-active-dot" aria-label="当前在房间中" />}
         </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="play-tab-custom"
+          aria-selected={playMode === 'custom'}
+          className={`play-mode-tab ${playMode === 'custom' ? 'is-active' : ''}`}
+          onClick={() => onChangePlayMode('custom')}
+        >
+          <Edit3 size={14} aria-hidden="true" />
+          <span>自定义推演</span>
+        </button>
       </div>
     </div>
   );
+
+  // ======================= RENDER: CUSTOM SELF-PLAY MODE =======================
+  if (playMode === 'custom') {
+    return (
+      <section className="play-workspace" aria-label="自定义推演" data-testid="page-play">
+        {modeTabs}
+        <CustomPlayPanel
+          boardTheme={boardTheme}
+          moveInputMode={moveInputMode}
+          onOpenReviewWithPgn={onOpenReviewWithPgn}
+          onNotify={onNotify}
+        />
+      </section>
+    );
+  }
 
   // ======================= RENDER: AI MODE =======================
   if (playMode === 'ai') {

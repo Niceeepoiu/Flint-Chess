@@ -345,12 +345,15 @@ export default function App() {
     return resolveEndgameOutcome(game.metadata, currentFen);
   }, [variationMoves.length, game.moves.length, game.metadata, currentPly, currentFen]);
 
-  // Run Live Engine Analysis when on Review page and not actively running background review
+  // Run debounced, cancellable Live Engine Analysis when on Review page so rapid stepping never lags or queues stale arrows
   useEffect(() => {
     if (activePage !== 'review' || !engineEnabled || isReviewing) return;
 
     let cancelled = false;
+    let searchStarted = false;
     let committedArrows = false;
+    let rafId: number | null = null;
+    let pendingAnalysis: PositionAnalysis | null = null;
 
     const toArrows = (analysis: PositionAnalysis): EngineArrow[] => {
       const seen = new Set<string>();
@@ -368,45 +371,70 @@ export default function App() {
       return out;
     };
 
-    // Start live analysis immediately with zero artificial delay and commit all arrows atomically in one frame
-    sharedStockfish
-      .analyzePosition(currentFen, {
-        depth: engineDepth,
-        multiPv,
-        onUpdate: (analysis) => {
-          if (cancelled) return;
-          if (!committedArrows && analysis.depth >= 6 && analysis.lines.length >= multiPv) {
-            committedArrows = true;
-            setStabilizedArrowsState({ fen: currentFen, arrows: toArrows(analysis) });
+    const flushPending = () => {
+      rafId = null;
+      if (cancelled || !pendingAnalysis) return;
+      const analysis = pendingAnalysis;
+      pendingAnalysis = null;
+      if (!committedArrows && analysis.depth >= 6 && analysis.lines.length >= multiPv) {
+        committedArrows = true;
+        setStabilizedArrowsState({ fen: currentFen, arrows: toArrows(analysis) });
+      }
+      startTransition(() => {
+        setLiveAnalysis(analysis);
+        if (variationMoves.length === 0 && analysis.lines[0]) {
+          setEvalByPly((prev) => ({
+            ...prev,
+            [currentPly]: analysis.lines[0],
+          }));
+        }
+      });
+    };
+
+    // Debounce slightly (140ms) so fast consecutive Next/Prev clicks never pile up Stockfish stop/search cycles
+    const debounceTimer = setTimeout(() => {
+      if (cancelled) return;
+      searchStarted = true;
+      sharedStockfish
+        .analyzePosition(currentFen, {
+          depth: engineDepth,
+          multiPv,
+          onUpdate: (analysis) => {
+            if (cancelled || analysis.fen !== currentFen) return;
+            pendingAnalysis = analysis;
+            if (rafId === null) {
+              rafId = requestAnimationFrame(flushPending);
+            }
+          },
+        })
+        .then((finalAnalysis) => {
+          if (cancelled || finalAnalysis.fen !== currentFen || finalAnalysis.lines.length === 0) return;
+          if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
           }
+          pendingAnalysis = null;
+          setStabilizedArrowsState({ fen: currentFen, arrows: toArrows(finalAnalysis) });
           startTransition(() => {
-            setLiveAnalysis(analysis);
-            if (variationMoves.length === 0 && analysis.lines[0]) {
+            setLiveAnalysis(finalAnalysis);
+            if (variationMoves.length === 0 && finalAnalysis.lines[0]) {
               setEvalByPly((prev) => ({
                 ...prev,
-                [currentPly]: analysis.lines[0],
+                [currentPly]: finalAnalysis.lines[0],
               }));
             }
           });
-        },
-      })
-      .then((finalAnalysis) => {
-        if (cancelled || finalAnalysis.lines.length === 0) return;
-        setStabilizedArrowsState({ fen: currentFen, arrows: toArrows(finalAnalysis) });
-        startTransition(() => {
-          setLiveAnalysis(finalAnalysis);
-          if (variationMoves.length === 0 && finalAnalysis.lines[0]) {
-            setEvalByPly((prev) => ({
-              ...prev,
-              [currentPly]: finalAnalysis.lines[0],
-            }));
-          }
-        });
-      })
-      .catch(() => {});
+        })
+        .catch(() => {});
+    }, 140);
 
     return () => {
       cancelled = true;
+      clearTimeout(debounceTimer);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (searchStarted) {
+        sharedStockfish.stopCurrentSearch().catch(() => {});
+      }
     };
   }, [activePage, currentFen, engineEnabled, engineDepth, multiPv, isReviewing, currentPly, variationMoves.length]);
 
@@ -832,11 +860,17 @@ export default function App() {
     [showToast]
   );
 
-  // One-click Review jump from AI or LAN PK finished games (keeps return target)
+  // One-click Review / Analysis jump from AI, LAN PK, or Custom Self-Play (keeps return target)
   const handleOpenReviewWithPgn = useCallback(
-    (pgn: string, title: string, returnTarget?: ReviewReturnTarget) => {
+    (
+      pgn: string,
+      title: string,
+      returnTarget?: ReviewReturnTarget,
+      initialTab?: 'review' | 'analysis'
+    ) => {
       handleLoadPgn(pgn, title, { source: 'pgn' });
       setReviewReturnTarget(returnTarget ?? null);
+      if (initialTab) setActiveTab(initialTab);
       setActivePage('review');
       setIsAutoPlaying(false);
     },
