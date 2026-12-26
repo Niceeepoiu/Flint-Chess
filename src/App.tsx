@@ -126,6 +126,7 @@ export default function App() {
   const [isReviewing, setIsReviewing] = useState(false);
   const [reviewProgress, setReviewProgress] = useState({ done: 0, total: 0 });
   const reviewSessionRef = useRef(0);
+  const evalRequestIdRef = useRef(0);
 
   const updateSettings = useCallback((patch: Partial<UserSettings>) => {
     setSettings((prev) => {
@@ -347,6 +348,7 @@ export default function App() {
 
   // Run debounced, cancellable Live Engine Analysis when on Review page so rapid stepping never lags or queues stale arrows
   useEffect(() => {
+    const requestId = ++evalRequestIdRef.current;
     if (activePage !== 'review' || !engineEnabled || isReviewing) return;
 
     let cancelled = false;
@@ -373,14 +375,16 @@ export default function App() {
 
     const flushPending = () => {
       rafId = null;
-      if (cancelled || !pendingAnalysis) return;
+      if (cancelled || requestId !== evalRequestIdRef.current || !pendingAnalysis) return;
       const analysis = pendingAnalysis;
       pendingAnalysis = null;
+      if (analysis.fen !== currentFen) return;
       if (!committedArrows && analysis.depth >= 6 && analysis.lines.length >= multiPv) {
         committedArrows = true;
         setStabilizedArrowsState({ fen: currentFen, arrows: toArrows(analysis) });
       }
       startTransition(() => {
+        if (requestId !== evalRequestIdRef.current) return;
         setLiveAnalysis(analysis);
         if (variationMoves.length === 0 && analysis.lines[0]) {
           setEvalByPly((prev) => ({
@@ -391,16 +395,18 @@ export default function App() {
       });
     };
 
-    // Debounce slightly (140ms) so fast consecutive Next/Prev clicks never pile up Stockfish stop/search cycles
+    // Debounce 280ms so rapid Next/Prev clicks, arrow keys, or scrubbing never pile up Stockfish searches
     const debounceTimer = setTimeout(() => {
-      if (cancelled) return;
+      if (cancelled || requestId !== evalRequestIdRef.current) return;
       searchStarted = true;
       sharedStockfish
         .analyzePosition(currentFen, {
           depth: engineDepth,
           multiPv,
           onUpdate: (analysis) => {
-            if (cancelled || analysis.fen !== currentFen) return;
+            if (cancelled || requestId !== evalRequestIdRef.current || analysis.fen !== currentFen) {
+              return;
+            }
             pendingAnalysis = analysis;
             if (rafId === null) {
               rafId = requestAnimationFrame(flushPending);
@@ -408,7 +414,14 @@ export default function App() {
           },
         })
         .then((finalAnalysis) => {
-          if (cancelled || finalAnalysis.fen !== currentFen || finalAnalysis.lines.length === 0) return;
+          if (
+            cancelled ||
+            requestId !== evalRequestIdRef.current ||
+            finalAnalysis.fen !== currentFen ||
+            finalAnalysis.lines.length === 0
+          ) {
+            return;
+          }
           if (rafId !== null) {
             cancelAnimationFrame(rafId);
             rafId = null;
@@ -416,6 +429,7 @@ export default function App() {
           pendingAnalysis = null;
           setStabilizedArrowsState({ fen: currentFen, arrows: toArrows(finalAnalysis) });
           startTransition(() => {
+            if (requestId !== evalRequestIdRef.current) return;
             setLiveAnalysis(finalAnalysis);
             if (variationMoves.length === 0 && finalAnalysis.lines[0]) {
               setEvalByPly((prev) => ({
@@ -426,7 +440,7 @@ export default function App() {
           });
         })
         .catch(() => {});
-    }, 140);
+    }, 280);
 
     return () => {
       cancelled = true;

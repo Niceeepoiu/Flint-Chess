@@ -51,7 +51,6 @@ export const CustomPlayPanel: React.FC<CustomPlayPanelProps> = ({
   const [flipped, setFlipped] = useState(false);
 
   const [inputText, setInputText] = useState('');
-  const [inputError, setInputError] = useState<string | null>(null);
   const [copiedFen, setCopiedFen] = useState(false);
   const [copiedPgn, setCopiedPgn] = useState(false);
 
@@ -67,7 +66,7 @@ export const CustomPlayPanel: React.FC<CustomPlayPanelProps> = ({
   }, [moves, cursorPly]);
 
   const currentTurn: 'w' | 'b' = useMemo(
-    () => ((currentFen.split(' ')[1] as 'w' | 'b') || 'w'),
+    () => (currentFen.split(' ')[1] as 'w' | 'b') || 'w',
     [currentFen]
   );
 
@@ -137,7 +136,6 @@ export const CustomPlayPanel: React.FC<CustomPlayPanelProps> = ({
   const handleImport = () => {
     try {
       const parsed = parseCustomPositionInput(inputText);
-      setInputError(null);
       setInitialFen(parsed.initialFen);
       setMoves(parsed.moves);
       setCursorPly(parsed.moves.length);
@@ -147,7 +145,7 @@ export const CustomPlayPanel: React.FC<CustomPlayPanelProps> = ({
         'success'
       );
     } catch (err) {
-      setInputError(err instanceof Error ? err.message : '导入失败，请检查格式');
+      onNotify(err instanceof Error ? err.message : '导入失败，请检查格式', 'error');
     }
   };
 
@@ -155,7 +153,6 @@ export const CustomPlayPanel: React.FC<CustomPlayPanelProps> = ({
     setInitialFen(STANDARD_START_FEN);
     setMoves([]);
     setCursorPly(0);
-    setInputError(null);
     setBoardKey((k) => k + 1);
   };
 
@@ -263,25 +260,20 @@ export const CustomPlayPanel: React.FC<CustomPlayPanelProps> = ({
           </span>
         </div>
 
-        {/* FEN / PGN Import Box */}
+        {/* FEN / PGN Import */}
         <div className="play-control-group">
-          <span className="play-control-label">导入 FEN / PGN</span>
+          <label htmlFor="custom-import-textarea" className="play-control-label">
+            导入 FEN / PGN
+          </label>
           <textarea
+            id="custom-import-textarea"
             data-testid="custom-import-input"
-            className="custom-io-textarea"
-            placeholder="粘贴 FEN 局面或 PGN 棋局，支持自行推演与分支..."
+            className="lan-input custom-textarea"
+            placeholder="粘贴 FEN 局面或 PGN 棋局，支持自由推演与分支"
             value={inputText}
-            onChange={(e) => {
-              setInputText(e.target.value);
-              if (inputError) setInputError(null);
-            }}
+            onChange={(e) => setInputText(e.target.value)}
           />
-          {inputError && (
-            <div className="custom-error-text" data-testid="custom-import-error" role="alert">
-              {inputError}
-            </div>
-          )}
-          <div className="custom-action-row">
+          <div className="play-btn-pair">
             <button
               type="button"
               data-testid="custom-import-btn"
@@ -303,10 +295,10 @@ export const CustomPlayPanel: React.FC<CustomPlayPanelProps> = ({
           </div>
         </div>
 
-        {/* Self-play Controls */}
+        {/* Self-play & Export */}
         <div className="play-control-group">
           <span className="play-control-label">走子与导出</span>
-          <div className="custom-action-row">
+          <div className="play-btn-pair">
             <button
               type="button"
               data-testid="custom-undo-btn"
@@ -326,24 +318,22 @@ export const CustomPlayPanel: React.FC<CustomPlayPanelProps> = ({
               <FlipVertical2 size={14} aria-hidden="true" />
               <span>翻转棋盘</span>
             </button>
-          </div>
-          <div className="custom-action-row">
             <button
               type="button"
               data-testid="custom-copy-fen-btn"
-              className="custom-move-btn gap-1.5"
+              className="lan-btn"
               onClick={handleCopyFen}
             >
-              {copiedFen ? <Check size={13} /> : <Copy size={13} />}
+              {copiedFen ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
               <span>{copiedFen ? '已复制 FEN' : '复制 FEN'}</span>
             </button>
             <button
               type="button"
               data-testid="custom-copy-pgn-btn"
-              className="custom-move-btn gap-1.5"
+              className="lan-btn"
               onClick={handleCopyPgn}
             >
-              {copiedPgn ? <Check size={13} /> : <Copy size={13} />}
+              {copiedPgn ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
               <span>{copiedPgn ? '已复制 PGN' : '复制 PGN'}</span>
             </button>
           </div>
@@ -352,7 +342,7 @@ export const CustomPlayPanel: React.FC<CustomPlayPanelProps> = ({
         {/* Jump to Engine Analysis or Review */}
         <div className="play-control-group">
           <span className="play-control-label">分析与复盘</span>
-          <div className="custom-action-row">
+          <div className="play-btn-pair">
             <button
               type="button"
               data-testid="custom-open-analysis-btn"
@@ -374,72 +364,77 @@ export const CustomPlayPanel: React.FC<CustomPlayPanelProps> = ({
           </div>
         </div>
 
-        {/* Step Navigation + Move Record */}
-        <div className="play-moves-card">
-          <div className="play-moves-header">着法记录（自由交替走子）</div>
-          <div className="custom-nav-bar p-1.5 border-b border-[var(--border-subtle)]">
-            <button
-              type="button"
-              aria-label="回到开局"
-              className="custom-move-btn"
-              disabled={cursorPly <= 0}
-              onClick={() => setCursorPly(0)}
-            >
-              <ChevronFirst size={14} />
-            </button>
-            <button
-              type="button"
-              aria-label="上一步"
-              className="custom-move-btn"
-              disabled={cursorPly <= 0}
-              onClick={() => setCursorPly((p) => Math.max(0, p - 1))}
-            >
-              <ChevronLeft size={14} />
-            </button>
-            <button
-              type="button"
-              aria-label="下一步"
-              className="custom-move-btn"
-              disabled={cursorPly >= moves.length}
-              onClick={() => setCursorPly((p) => Math.min(moves.length, p + 1))}
-            >
-              <ChevronRight size={14} />
-            </button>
-            <button
-              type="button"
-              aria-label="跳至末步"
-              className="custom-move-btn"
-              disabled={cursorPly >= moves.length}
-              onClick={() => setCursorPly(moves.length)}
-            >
-              <ChevronLast size={14} />
-            </button>
+        {/* Move Record (reuses canonical .lan-moves-panel styling & Review-style transport buttons) */}
+        <div className="lan-moves-panel">
+          <div className="custom-moves-header">
+            <span className="lan-moves-title">着法记录</span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                aria-label="回到开局"
+                title="回到开局"
+                disabled={cursorPly <= 0}
+                onClick={() => setCursorPly(0)}
+                className="p-2 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] cursor-pointer disabled:cursor-default"
+              >
+                <ChevronFirst className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="上一步"
+                title="上一步"
+                disabled={cursorPly <= 0}
+                onClick={() => setCursorPly((p) => Math.max(0, p - 1))}
+                className="p-2 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] cursor-pointer disabled:cursor-default"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="下一步"
+                title="下一步"
+                disabled={cursorPly >= moves.length}
+                onClick={() => setCursorPly((p) => Math.min(moves.length, p + 1))}
+                className="p-2 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] cursor-pointer disabled:cursor-default"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="跳至末步"
+                title="跳至末步"
+                disabled={cursorPly >= moves.length}
+                onClick={() => setCursorPly(moves.length)}
+                className="p-2 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] disabled:opacity-40 text-[var(--text-primary)] cursor-pointer disabled:cursor-default"
+              >
+                <ChevronLast className="w-4 h-4" />
+              </button>
+            </div>
           </div>
-          <div className="play-moves-scroll" data-testid="custom-move-list">
+
+          <div className="lan-moves-grid" data-testid="custom-move-list">
             {moveRows.length === 0 ? (
-              <div className="play-moves-empty">在棋盘上交替走子开始推演</div>
+              <div className="lan-moves-empty">在棋盘上交替走子开始推演</div>
             ) : (
               moveRows.map((row) => (
-                <div key={row.moveNumber} className="play-move-row">
-                  <span className="play-move-num">{row.moveNumber}.</span>
+                <div key={row.moveNumber} className="lan-move-pair">
+                  <span className="lan-move-num">{row.moveNumber}.</span>
                   <button
                     type="button"
+                    disabled={!row.white}
                     onClick={() => row.white && setCursorPly(row.white.ply)}
-                    className={`play-move-san text-left rounded-xs px-1 cursor-pointer ${
-                      row.white && cursorPly === row.white.ply
-                        ? 'bg-[var(--accent-green)] text-white font-semibold'
-                        : ''
+                    className={`lan-move-btn ${
+                      row.white && cursorPly === row.white.ply ? 'is-active' : ''
                     }`}
                   >
                     {row.white?.san ?? ''}
                   </button>
                   <button
                     type="button"
+                    disabled={!row.black}
                     onClick={() => row.black && setCursorPly(row.black.ply)}
-                    className={`play-move-san text-left rounded-xs px-1 cursor-pointer ${
-                      row.black && cursorPly === row.black.ply
-                        ? 'bg-[var(--accent-green)] text-white font-semibold'
-                        : ''
+                    className={`lan-move-btn ${
+                      row.black && cursorPly === row.black.ply ? 'is-active' : ''
                     }`}
                   >
                     {row.black?.san ?? ''}

@@ -93,6 +93,49 @@ function getEngineArrowStyle(pvIndex: number) {
   };
 }
 
+function buildArrowLineAndHead(
+  fromSq: string,
+  toSq: string,
+  flipped: boolean,
+  style: ReturnType<typeof getEngineArrowStyle>,
+  pvIndex: number
+): { x1: number; y1: number; x2: number; y2: number; points: string; strokeWidth: number } {
+  const start = squareToCoords(fromSq, flipped);
+  const end = squareToCoords(toSq, flipped);
+  const cx1 = start.col * 100 + 50;
+  const cy1 = start.row * 100 + 50;
+  const cx2 = end.col * 100 + 50;
+  const cy2 = end.row * 100 + 50;
+  const dx = cx2 - cx1;
+  const dy = cy2 - cy1;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const px = -uy;
+  const py = ux;
+
+  const startOffset = Math.min(22 + (pvIndex - 1) * 1.5, len * 0.22);
+  const endMargin = Math.min(12, len * 0.11);
+  const x1 = cx1 + ux * startOffset;
+  const y1 = cy1 + uy * startOffset;
+  const tipX = cx2 - ux * endMargin;
+  const tipY = cy2 - uy * endMargin;
+  const usableLen = Math.max(24, Math.hypot(tipX - x1, tipY - y1));
+  const headLen = Math.min(style.headLength, usableLen * 0.56);
+  const headW = style.headWidth * (headLen / style.headLength);
+  const baseX = tipX - ux * headLen;
+  const baseY = tipY - uy * headLen;
+
+  return {
+    x1,
+    y1,
+    x2: baseX,
+    y2: baseY,
+    strokeWidth: style.shaftHalf * 2,
+    points: `${tipX},${tipY} ${baseX + px * headW},${baseY + py * headW} ${baseX - px * headW},${baseY - py * headW}`,
+  };
+}
+
 function buildArrowPath(
   fromSq: string,
   toSq: string,
@@ -394,6 +437,47 @@ const BoardSquare = React.memo<BoardSquareProps>(
   }
 );
 
+interface TrackedPiecesLayerProps {
+  trackedPieces: TrackedPiece[];
+  flipped: boolean;
+  dragFrom: string | null;
+  pieceNodesRef: React.MutableRefObject<Map<string, HTMLDivElement>>;
+}
+
+const TrackedPiecesLayer = React.memo<TrackedPiecesLayerProps>(
+  ({ trackedPieces, flipped, dragFrom, pieceNodesRef }) => (
+    <div className="absolute inset-0 pointer-events-none z-10">
+      {trackedPieces.map((p) => {
+        const { col, row } = squareToCoords(p.square, flipped);
+        const isBeingDraggedFrom = dragFrom === p.square;
+        return (
+          <div
+            key={p.id}
+            data-piece-id={p.id}
+            ref={(node) => {
+              if (node) {
+                pieceNodesRef.current.set(p.id, node);
+              } else {
+                pieceNodesRef.current.delete(p.id);
+              }
+            }}
+            className="absolute top-0 left-0 w-[12.5%] h-[12.5%] flex items-center justify-center"
+            style={{
+              transform: `translate3d(${col * 100}%, ${row * 100}%, 0)`,
+              opacity: isBeingDraggedFrom ? 0 : 1,
+              willChange: 'transform',
+            }}
+          >
+            <div className={`w-[96%] h-[96%] ${p.isNew ? 'animate-piece-in' : ''}`}>
+              <ChessPieceSvg color={p.color} type={p.type} />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  )
+);
+
 interface EngineArrowsLayerProps {
   arrows: EngineArrow[];
   flipped: boolean;
@@ -410,20 +494,25 @@ const EngineArrowsLayer = React.memo<EngineArrowsLayerProps>(({ arrows, flipped 
       <g data-testid="engine-arrows-group">
         {arrows.map((arrow) => {
           const style = getEngineArrowStyle(arrow.pvIndex);
-          const d = buildArrowPath(arrow.from, arrow.to, flipped, style, arrow.pvIndex);
+          const geo = buildArrowLineAndHead(arrow.from, arrow.to, flipped, style, arrow.pvIndex);
           return (
-            <path
+            <g
               key={`pv-${arrow.pvIndex}-${arrow.from}-${arrow.to}`}
               data-testid="engine-arrow"
               data-pv={arrow.pvIndex}
-              d={d}
-              fill={style.fill}
-              fillOpacity={style.fillOpacity}
-              stroke={style.stroke}
-              strokeWidth={style.strokeWidth}
-              strokeLinejoin="round"
-              style={{ paintOrder: 'stroke fill' }}
-            />
+              opacity={style.fillOpacity}
+            >
+              <line
+                x1={geo.x1}
+                y1={geo.y1}
+                x2={geo.x2}
+                y2={geo.y2}
+                stroke={style.fill}
+                strokeWidth={geo.strokeWidth}
+                strokeLinecap="butt"
+              />
+              <polygon points={geo.points} fill={style.fill} />
+            </g>
           );
         })}
       </g>
@@ -1401,36 +1490,13 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
         </div>
       )}
 
-      {/* Smooth FLIP Sliding Piece Layer (stable DOM nodes keyed solely by persistent piece ID) */}
-      <div className="absolute inset-0 pointer-events-none z-10">
-        {trackedPieces.map((p) => {
-          const { col, row } = squareToCoords(p.square, flipped);
-          const isBeingDraggedFrom = dragState?.from === p.square;
-          return (
-            <div
-              key={p.id}
-              data-piece-id={p.id}
-              ref={(node) => {
-                if (node) {
-                  pieceNodesRef.current.set(p.id, node);
-                } else {
-                  pieceNodesRef.current.delete(p.id);
-                }
-              }}
-              className="absolute top-0 left-0 w-[12.5%] h-[12.5%] flex items-center justify-center"
-              style={{
-                transform: `translate3d(${col * 100}%, ${row * 100}%, 0)`,
-                opacity: isBeingDraggedFrom ? 0 : 1,
-                willChange: 'transform',
-              }}
-            >
-              <div className={`w-[96%] h-[96%] ${p.isNew ? 'animate-piece-in' : ''}`}>
-                <ChessPieceSvg color={p.color} type={p.type} />
-              </div>
-            </div>
-          );
-        })}
-      </div>
+      {/* Smooth FLIP Sliding Piece Layer (memoized independently so engine arrow updates never re-render pieces) */}
+      <TrackedPiecesLayer
+        trackedPieces={trackedPieces}
+        flipped={flipped}
+        dragFrom={dragState?.from ?? null}
+        pieceNodesRef={pieceNodesRef}
+      />
 
       {/* Stockfish Multi-PV Engine Arrows Layer (memoized independently, instant render, zero filter/fade) */}
       <EngineArrowsLayer arrows={visibleEngineArrows} flipped={flipped} />

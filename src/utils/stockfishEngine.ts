@@ -197,6 +197,7 @@ export class StockfishEngineManager {
     }
 
     if (line.startsWith('info ')) {
+      if (this.waitingForStop || !this.activeResolve) return;
       const parsed = parseUciInfoLine(line, this.activeFen);
       if (!parsed) return;
 
