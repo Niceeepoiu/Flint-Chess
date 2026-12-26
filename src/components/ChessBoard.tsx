@@ -306,6 +306,7 @@ interface BoardSquareProps {
   coordColor: string;
   legalHintType: 'dot' | 'capture' | 'premove-dot' | 'premove-ring' | null;
   isHoverLegalTarget: boolean;
+  isHoverPremoveTarget: boolean;
   cursorClass: string;
   onSquareMouseDown: (
     e: React.MouseEvent,
@@ -332,6 +333,7 @@ const BoardSquare = React.memo<BoardSquareProps>(
     coordColor,
     legalHintType,
     isHoverLegalTarget,
+    isHoverPremoveTarget,
     cursorClass,
     onSquareMouseDown,
   }) => {
@@ -340,6 +342,7 @@ const BoardSquare = React.memo<BoardSquareProps>(
         data-square={square}
         data-selected={isSelected ? 'true' : undefined}
         data-legal-target={isHoverLegalTarget ? 'true' : undefined}
+        data-premove-target={isHoverPremoveTarget ? 'true' : undefined}
         data-premove={isPremoveSquare ? 'true' : undefined}
         onMouseDown={(e) => onSquareMouseDown(e, square, pieceColor, pieceType)}
         className={`chess-board-square relative flex items-center justify-center ${cursorClass}`}
@@ -657,9 +660,10 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
     setRightDrag(null);
   }, []);
 
-  // Clear transient interaction state AND all user right-click annotations on any FEN/game change
+  // Clear transient interaction state (including unconfirmed premove draft/selection) AND user annotations on any FEN/turn/game change
   useEffect(() => {
     setSelectedSquare(null);
+    setPremoveSelected(null);
     setPendingPromotion(null);
     setDragState(null);
     clearUserAnnotations();
@@ -1147,6 +1151,7 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
         const targetSq = getSquareFromPointer(e.clientX, e.clientY);
         if (dragState.isPremove && premoveColor) {
           if (
+            canSetPremove &&
             targetSq &&
             targetSq !== dragState.from &&
             isValidPremoveMove(fen, dragState.from, targetSq, premoveColor)
@@ -1179,7 +1184,7 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
       window.removeEventListener('blur', handleCancel);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [dragState, getSquareFromPointer, attemptMove, fen, premoveColor]);
+  }, [dragState, getSquareFromPointer, attemptMove, fen, premoveColor, canSetPremove]);
 
   // Right-click drag to create/toggle user custom arrows or click to toggle square highlights
   useEffect(() => {
@@ -1397,7 +1402,8 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
       data-interactive={interactive ? 'true' : 'false'}
       data-has-selection={interactive && selectedSquare ? 'true' : 'false'}
       data-can-premove={canSetPremove ? 'true' : 'false'}
-      data-dragging={dragState || rightDrag ? 'true' : 'false'}
+      data-has-premove-selection={canSetPremove && premoveSelected ? 'true' : 'false'}
+      data-dragging={(dragState && (dragState.isPremove ? canSetPremove : interactive)) || rightDrag ? 'true' : 'false'}
       data-promotion-open={pendingPromotion ? 'true' : 'false'}
       onContextMenu={(e) => e.preventDefault()}
       className="relative w-full h-full aspect-square select-none rounded-sm overflow-visible shadow-sm border border-[var(--border-subtle)]"
@@ -1443,6 +1449,7 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
           }
 
           const isHoverLegalTarget = Boolean(interactive && selectedSquare && legalInfo);
+          const isHoverPremoveTarget = Boolean(canSetPremove && premoveSelected && isPremoveTarget);
 
           return (
             <BoardSquare
@@ -1462,6 +1469,7 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
               coordColor={coordColor}
               legalHintType={legalHintType}
               isHoverLegalTarget={isHoverLegalTarget}
+              isHoverPremoveTarget={isHoverPremoveTarget}
               cursorClass={cursorClass}
               onSquareMouseDown={handleSquareMouseDown}
             />
@@ -1494,7 +1502,7 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
       <TrackedPiecesLayer
         trackedPieces={trackedPieces}
         flipped={flipped}
-        dragFrom={dragState?.from ?? null}
+        dragFrom={dragState && (dragState.isPremove ? canSetPremove : interactive) ? dragState.from : null}
         pieceNodesRef={pieceNodesRef}
       />
 
@@ -1560,7 +1568,7 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
       </div>
 
       {/* Dragging piece floating ghost portaled to document.body to avoid transformed ancestors offsetting fixed coordinates */}
-      {dragState && (interactive || canSetPremove) && typeof document !== 'undefined' &&
+      {dragState && (dragState.isPremove ? canSetPremove : interactive) && typeof document !== 'undefined' &&
         createPortal(
           <div
             data-testid="drag-piece-ghost"

@@ -1739,6 +1739,12 @@
     .chess-board-square[data-legal-target="true"]:hover::after {
     opacity: 1;
   }
+
+  [data-testid="chess-board"][data-can-premove="true"][data-has-premove-selection="true"]:not([data-dragging="true"]):not([data-promotion-open="true"])
+    .chess-board-square[data-premove-target="true"]:hover::after {
+    opacity: 1;
+    background-color: rgba(20, 30, 85, 0.34);
+  }
 }
 
 /* ====== Exact Lichess Premove Overlays (translucent navy blue blends naturally over light/dark/last-move) ====== */
