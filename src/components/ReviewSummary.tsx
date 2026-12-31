@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronRight, Compass, Loader2, RefreshCw, Square } from 'lucide-react';
+import { ChevronRight, Compass, Loader2, RefreshCw, Sparkles, Square } from 'lucide-react';
 import type {
   MoveClassification,
   MoveReviewData,
@@ -32,6 +32,11 @@ interface ReviewSummaryProps {
   whiteName: string;
   blackName: string;
   openingName?: string;
+  aiReviewEnabled?: boolean;
+  aiCommentary?: string | null;
+  aiLoading?: boolean;
+  aiError?: string | null;
+  onRequestAiCommentary?: () => void;
 }
 
 const ReviewSummaryInner: React.FC<ReviewSummaryProps> = ({
@@ -52,6 +57,11 @@ const ReviewSummaryInner: React.FC<ReviewSummaryProps> = ({
   whiteName,
   blackName,
   openingName,
+  aiReviewEnabled = false,
+  aiCommentary = null,
+  aiLoading = false,
+  aiError = null,
+  onRequestAiCommentary,
 }) => {
   const currentMove = currentPly > 0 ? moves[currentPly - 1] : null;
   const currentReview = currentPly > 0 ? reviewByPly[currentPly] : null;
@@ -237,23 +247,70 @@ const ReviewSummaryInner: React.FC<ReviewSummaryProps> = ({
             </div>
           </div>
 
-          {canShowBetterMoveBtn && currentReview.bestMoveUci && (
-            <div className="flex items-center justify-end pt-0.5">
-              <button
-                type="button"
-                data-testid="preview-best-move-btn"
-                onClick={() => onPreviewBestMove(currentReview.bestMoveUci!)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
-                  isPreviewingThisMove
-                    ? 'bg-[var(--accent-green)] text-white'
-                    : 'bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)]'
-                }`}
-              >
-                <Compass className="w-3 h-3" />
-                {isPreviewingThisMove
-                  ? `已高亮推荐: ${currentReview.bestMoveSan}`
-                  : `查看推荐走法 (${currentReview.bestMoveSan})`}
-              </button>
+          {(canShowBetterMoveBtn && currentReview.bestMoveUci) ||
+          (aiReviewEnabled && onRequestAiCommentary) ? (
+            <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
+              {aiReviewEnabled && onRequestAiCommentary && (
+                <button
+                  type="button"
+                  data-testid="request-ai-commentary-btn"
+                  disabled={aiLoading}
+                  onClick={onRequestAiCommentary}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-primary)] transition-colors duration-200 ease-in-out cursor-pointer disabled:opacity-60 disabled:cursor-wait whitespace-nowrap"
+                >
+                  {aiLoading ? (
+                    <Loader2 className="w-3 h-3 animate-spin text-[var(--accent-green)]" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="w-3 h-3 text-[var(--accent-green)]" aria-hidden="true" />
+                  )}
+                  <span>
+                    {aiLoading ? 'AI 思考中…' : aiCommentary ? '重新生成 AI 点评' : 'AI 深度点评'}
+                  </span>
+                </button>
+              )}
+
+              {canShowBetterMoveBtn && currentReview.bestMoveUci && (
+                <button
+                  type="button"
+                  data-testid="preview-best-move-btn"
+                  onClick={() => onPreviewBestMove(currentReview.bestMoveUci!)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold transition-colors duration-200 ease-in-out cursor-pointer whitespace-nowrap ${
+                    isPreviewingThisMove
+                      ? 'bg-[var(--accent-green)] text-white'
+                      : 'bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)]'
+                  }`}
+                >
+                  <Compass className="w-3 h-3" />
+                  {isPreviewingThisMove
+                    ? `已高亮推荐: ${currentReview.bestMoveSan}`
+                    : `查看推荐走法 (${currentReview.bestMoveSan})`}
+                </button>
+              )}
+            </div>
+          ) : null}
+
+          {aiError && (
+            <div
+              data-testid="ai-commentary-error"
+              role="alert"
+              className="mt-1 px-2 py-1.5 rounded border border-[var(--accent-red)]/40 bg-[var(--accent-red)]/10 text-[11px] leading-relaxed text-[var(--accent-red)]"
+            >
+              {aiError}
+            </div>
+          )}
+
+          {aiCommentary && (
+            <div
+              data-testid="ai-commentary-result"
+              className="mt-1 p-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-panel)] space-y-1"
+            >
+              <div className="flex items-center gap-1 text-[10.5px] font-semibold text-[var(--accent-green)]">
+                <Sparkles className="w-3 h-3" aria-hidden="true" />
+                <span>AI 深度点评</span>
+              </div>
+              <p className="text-[11.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap">
+                {aiCommentary}
+              </p>
             </div>
           )}
         </div>

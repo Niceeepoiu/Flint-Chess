@@ -34,6 +34,7 @@ import {
   resolveQueriedGameOutcome,
   uciListToSan,
 } from './chessLogic';
+import { normalizeChatCompletionsUrl } from './aiCommentary';
 import { LICHESS_SOUND_URLS, SOUND_COOLDOWN_MS, SOUND_LEVELS, resolveMoveSoundType } from './sound';
 import {
   DEFAULT_LAN_ROOM_CONFIG,
@@ -1171,10 +1172,36 @@ test('detects indirect sacrifices like 17...Be6!! and relaxes brilliant threshol
     false
   );
 
-  // Already crushing (> +5.0) or forced mate positions should NOT be labeled brilliant
-  const crushing = classifyMove({
+  // Equal bishop trade offered by mover (8. Bh6 Bxh6 9. Qxh6) must NOT trigger sacrifice
+  const kasparov = parsePgnGame(KASPAROV_TOPALOV_PGN);
+  const bh6Idx = kasparov.moves.findIndex((m) => m.moveNumber === 8 && m.color === 'w' && m.san === 'Bh6');
+  assert.ok(bh6Idx >= 0);
+  const bh6 = kasparov.moves[bh6Idx];
+  assert.equal(
+    isMaterialSacrifice(bh6.fenBefore, bh6.fen, 'w', {
+      capturedByMover: bh6.captured,
+      nextOpponentCaptured: kasparov.moves[bh6Idx + 1]?.captured,
+      movedToSquare: bh6.to,
+      afterRecaptureFen: kasparov.moves[bh6Idx + 2]?.fen,
+    }),
+    false
+  );
+
+  // Up to +7.0 (e.g. +6.5) is still eligible for brilliant, while > +7.0 (e.g. +7.8) or forced mate is excluded
+  const allowedLead = classifyMove({
     evalBefore: { cp: 650, mate: null, depth: 12, pvUci: ['d1d4'], pvSan: ['Rxd4'], multipv: 1 },
     evalAfter: { cp: 660, mate: null, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
+    color: 'w',
+    playedUci: 'd1d4',
+    bestMoveUci: 'd1d4',
+    moveNumber: 24,
+    isSacrifice: true,
+  });
+  assert.equal(allowedLead.classification, 'brilliant');
+
+  const crushing = classifyMove({
+    evalBefore: { cp: 780, mate: null, depth: 12, pvUci: ['d1d4'], pvSan: ['Rxd4'], multipv: 1 },
+    evalAfter: { cp: 790, mate: null, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
     color: 'w',
     playedUci: 'd1d4',
     bestMoveUci: 'd1d4',
@@ -1193,6 +1220,50 @@ test('detects indirect sacrifices like 17...Be6!! and relaxes brilliant threshol
     isSacrifice: true,
   });
   assert.notEqual(forcedMate.classification, 'brilliant');
+});
+
+test('generates varied non-repetitive Chinese explanations across consecutive best moves', () => {
+  const game = parsePgnGame(FISCHER_BYRNE_PGN);
+  const sampleMoves = game.moves.slice(10, 18); // consecutive middlegame moves
+  const explanations = sampleMoves.map((move) =>
+    generateMoveExplanation(
+      move,
+      {
+        ply: move.ply,
+        classification: 'best',
+        evalBefore: { cp: 40, mate: null, depth: 10, pvUci: [], pvSan: [], multipv: 1 },
+        evalAfter: { cp: 55, mate: null, depth: 10, pvUci: [], pvSan: [], multipv: 1 },
+        bestMoveUci: move.uci,
+        bestMoveSan: move.san,
+        winPctBefore: 53,
+        winPctAfter: 54,
+        winLoss: 0,
+        cpLoss: 0,
+        accuracy: 100,
+      },
+      game.metadata.opening
+    )
+  );
+  const unique = new Set(explanations);
+  assert.ok(unique.size >= 4, `Expected diverse explanations, got only ${unique.size} unique out of ${explanations.length}`);
+});
+
+test('validates and normalizes OpenAI-compatible AI review endpoint URLs safely', () => {
+  assert.equal(
+    normalizeChatCompletionsUrl('https://api.openai.com/v1'),
+    'https://api.openai.com/v1/chat/completions'
+  );
+  assert.equal(
+    normalizeChatCompletionsUrl('https://example.com/v1/'),
+    'https://example.com/v1/chat/completions'
+  );
+  assert.equal(
+    normalizeChatCompletionsUrl('https://example.com/v1/chat/completions'),
+    'https://example.com/v1/chat/completions'
+  );
+  assert.throws(() => normalizeChatCompletionsUrl(''), /填写 API/);
+  assert.throws(() => normalizeChatCompletionsUrl('javascript:alert(1)'), /http/);
+  assert.throws(() => normalizeChatCompletionsUrl('not-a-url'), /格式无效/);
 });
 
 

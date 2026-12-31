@@ -7,7 +7,7 @@ interface EvalBarProps {
   flipped: boolean;
 }
 
-export const EvalBar: React.FC<EvalBarProps> = ({ evalObj, flipped }) => {
+const EvalBarInner: React.FC<EvalBarProps> = ({ evalObj, flipped }) => {
   const whitePercent = evalToBarPercent(evalObj);
   const blackPercent = 100 - whitePercent;
   const label = formatEvalScore(evalObj);
@@ -70,3 +70,5 @@ export const EvalBar: React.FC<EvalBarProps> = ({ evalObj, flipped }) => {
     </div>
   );
 };
+
+export const EvalBar = React.memo(EvalBarInner);

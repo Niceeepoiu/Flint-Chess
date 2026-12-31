@@ -1,5 +1,5 @@
-import React from 'react';
-import { Check, Moon, Sun, Volume2, VolumeX, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { Check, ChevronDown, Moon, Sparkles, Sun, Volume2, VolumeX, X } from 'lucide-react';
 import type {
   AccentColorId,
   BoardThemeId,
@@ -29,9 +29,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleSound,
   onClose,
 }) => {
+  const [aiSectionOpen, setAiSectionOpen] = useState(false);
+
   if (!open) return null;
 
   const isDark = settings.theme === 'dark';
+  const aiReview = settings.aiReview;
+  const updateAiReview = (patch: Partial<UserSettings['aiReview']>) => {
+    onUpdateSettings({
+      aiReview: {
+        ...aiReview,
+        ...patch,
+      },
+    });
+  };
 
   return (
     <div
@@ -286,6 +297,137 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 );
               })}
             </div>
+          </section>
+
+          {/* 5. Optional BYO-Key AI Review Commentary (Collapsible) */}
+          <section className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+            <button
+              type="button"
+              data-testid="settings-ai-accordion-btn"
+              aria-expanded={aiSectionOpen}
+              onClick={() => {
+                setAiSectionOpen((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    requestAnimationFrame(() => {
+                      document
+                        .querySelector('[data-testid="settings-ai-panel"]')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+                    });
+                  }
+                  return next;
+                });
+              }}
+              className="w-full flex items-center justify-between gap-2 py-1 text-left cursor-pointer group"
+            >
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)] group-hover:text-[var(--text-primary)] transition-colors">
+                <Sparkles className="w-3.5 h-3.5 text-[var(--accent-green)]" aria-hidden="true" />
+                <span>AI 复盘点评（可选）</span>
+              </span>
+              <span className="inline-flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                <span>{aiReview.enabled ? '已开启' : '未开启'}</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                    aiSectionOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+              </span>
+            </button>
+
+            {aiSectionOpen && (
+              <div
+                data-testid="settings-ai-panel"
+                className="space-y-3 p-3 rounded border border-[var(--border-subtle)] bg-[var(--bg-app)]"
+              >
+                <div className="flex items-center justify-between gap-4">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="text-xs font-semibold text-[var(--text-primary)]">
+                      启用 AI 深度点评
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      仅在复盘页手动点击「AI 深度点评」时按需调用
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    data-testid="settings-toggle-ai-review"
+                    aria-label="开关 AI 深度点评"
+                    aria-checked={aiReview.enabled}
+                    onClick={() => updateAiReview({ enabled: !aiReview.enabled })}
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                      aiReview.enabled ? 'bg-[var(--accent-green)]' : 'bg-[var(--border-subtle)]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                        aiReview.enabled ? 'translate-x-4.5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="ai-review-endpoint"
+                    className="block text-[11px] font-medium text-[var(--text-secondary)]"
+                  >
+                    接口地址（兼容 OpenAI 格式）
+                  </label>
+                  <input
+                    id="ai-review-endpoint"
+                    data-testid="settings-ai-endpoint-input"
+                    type="url"
+                    value={aiReview.endpoint}
+                    onChange={(e) => updateAiReview({ endpoint: e.target.value })}
+                    placeholder="https://api.openai.com/v1"
+                    className="lan-input w-full text-xs"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="ai-review-apikey"
+                    className="block text-[11px] font-medium text-[var(--text-secondary)]"
+                  >
+                    API 密钥（API Key）
+                  </label>
+                  <input
+                    id="ai-review-apikey"
+                    data-testid="settings-ai-key-input"
+                    type="password"
+                    autoComplete="off"
+                    value={aiReview.apiKey}
+                    onChange={(e) => updateAiReview({ apiKey: e.target.value })}
+                    placeholder="sk-..."
+                    className="lan-input w-full text-xs"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label
+                    htmlFor="ai-review-model"
+                    className="block text-[11px] font-medium text-[var(--text-secondary)]"
+                  >
+                    模型名称
+                  </label>
+                  <input
+                    id="ai-review-model"
+                    data-testid="settings-ai-model-input"
+                    type="text"
+                    value={aiReview.model}
+                    onChange={(e) => updateAiReview({ model: e.target.value })}
+                    placeholder="gpt-4o-mini"
+                    className="lan-input w-full text-xs"
+                  />
+                </div>
+
+                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  密钥仅保存在当前浏览器的本地存储中，不会上传至任何第三方服务器。
+                </p>
+              </div>
+            )}
           </section>
         </div>
       </div>

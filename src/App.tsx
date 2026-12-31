@@ -7,12 +7,14 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
+  CornerDownLeft,
   FolderOpen,
   Loader2,
   MoveUpRight,
   Pause,
   Play,
   RefreshCw,
+  Undo2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -43,6 +45,7 @@ import {
 } from './utils/chessLogic';
 import { ACCENT_COLORS, loadUserSettings, saveUserSettings } from './utils/settings';
 import { fetchChessComPlayerAvatar } from './utils/publicChessApi';
+import { fetchAiMoveCommentary } from './utils/aiCommentary';
 import { sharedStockfish } from './utils/stockfishEngine';
 import { playMoveFeedback, soundPlayer } from './utils/sound';
 import { ChessBoard } from './components/ChessBoard';
@@ -129,6 +132,11 @@ export default function App() {
   const [reviewProgress, setReviewProgress] = useState({ done: 0, total: 0 });
   const reviewSessionRef = useRef(0);
   const evalRequestIdRef = useRef(0);
+
+  // Optional on-demand BYO-Key AI move commentary cache keyed by `${gameId}:${ply}`
+  const [aiCommentaryByKey, setAiCommentaryByKey] = useState<Record<string, string>>({});
+  const [aiLoadingKey, setAiLoadingKey] = useState<string | null>(null);
+  const [aiErrorByKey, setAiErrorByKey] = useState<Record<string, string>>({});
 
   const updateSettings = useCallback((patch: Partial<UserSettings>) => {
     setSettings((prev) => {
@@ -249,30 +257,55 @@ export default function App() {
     };
   }, []);
 
-  // Derived active FEN & last move
-  const currentFen = useMemo(() => {
-    if (variationMoves.length > 0) {
-      return variationMoves[variationMoves.length - 1].fen;
+  // Pre-cache per-ply board frame data once per game so rapid Next/Prev stepping is O(1)
+  const gameFrameCache = useMemo(() => {
+    const frames = new Array<{
+      fen: string;
+      lastMove: { from: string; to: string } | null;
+      turn: 'w' | 'b';
+      material: ReturnType<typeof computeMaterialFromFen>;
+    }>(game.moves.length + 1);
+
+    frames[0] = {
+      fen: game.initialFen,
+      lastMove: null,
+      turn: (game.initialFen.split(' ')[1] as 'w' | 'b') || 'w',
+      material: computeMaterialFromFen(game.initialFen),
+    };
+
+    for (let i = 0; i < game.moves.length; i++) {
+      const m = game.moves[i];
+      frames[i + 1] = {
+        fen: m.fen,
+        lastMove: { from: m.from, to: m.to },
+        turn: (m.fen.split(' ')[1] as 'w' | 'b') || 'w',
+        material: computeMaterialFromFen(m.fen),
+      };
     }
-    if (currentPly <= 0) return game.initialFen;
-    return game.moves[currentPly - 1]?.fen || game.initialFen;
-  }, [game, currentPly, variationMoves]);
 
-  const currentLastMove = useMemo(() => {
-    if (variationMoves.length > 0) {
-      const m = variationMoves[variationMoves.length - 1];
-      return { from: m.from, to: m.to };
-    }
-    if (currentPly <= 0) return null;
-    const m = game.moves[currentPly - 1];
-    return m ? { from: m.from, to: m.to } : null;
-  }, [game, currentPly, variationMoves]);
+    return frames;
+  }, [game]);
 
-  const currentTurn = useMemo(() => {
-    return (currentFen.split(' ')[1] as 'w' | 'b') || 'w';
-  }, [currentFen]);
+  const activeVariationMove =
+    variationMoves.length > 0 ? variationMoves[variationMoves.length - 1] : null;
+  const cachedMainFrame =
+    gameFrameCache[Math.max(0, Math.min(gameFrameCache.length - 1, currentPly))] ??
+    gameFrameCache[0];
 
-  const material = useMemo(() => computeMaterialFromFen(currentFen), [currentFen]);
+  const currentFen = activeVariationMove ? activeVariationMove.fen : cachedMainFrame.fen;
+  const currentLastMove = activeVariationMove
+    ? { from: activeVariationMove.from, to: activeVariationMove.to }
+    : cachedMainFrame.lastMove;
+  const currentTurn: 'w' | 'b' = activeVariationMove
+    ? ((activeVariationMove.fen.split(' ')[1] as 'w' | 'b') || 'w')
+    : cachedMainFrame.turn;
+  const material = useMemo(
+    () =>
+      activeVariationMove
+        ? computeMaterialFromFen(activeVariationMove.fen)
+        : cachedMainFrame.material,
+    [activeVariationMove, cachedMainFrame.material]
+  );
 
   const currentClassification: MoveClassification | null = useMemo(() => {
     if (variationMoves.length > 0 || currentPly <= 0) return null;
@@ -312,8 +345,8 @@ export default function App() {
 
     if (!engineEnabled || stabilizedArrowsState.fen !== currentFen) return [];
 
-    // Full candidate arrows in Engine Analysis tab or when user explicitly toggles persistent arrows ON
-    if (activeTab === 'analysis' || alwaysShowEngineArrows) {
+    // Full candidate arrows in Engine Analysis tab, free exploration branch, or persistent arrows ON
+    if (activeTab === 'analysis' || alwaysShowEngineArrows || variationMoves.length > 0) {
       return stabilizedArrowsState.arrows;
     }
 
@@ -338,6 +371,7 @@ export default function App() {
     currentFen,
     alwaysShowEngineArrows,
     currentClassification,
+    variationMoves.length,
   ]);
 
   // Endgame outcome badge shown strictly on the game's final position
@@ -547,10 +581,10 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKey);
   }, [activePage, currentPly, game.moves.length, goToPly, importOpen, settingsOpen, variationMoves.length]);
 
-  // Interactive board moves (locked in Review mode)
+  // Interactive board moves (also enabled in Review mode for seamless free exploration branching)
   const handleBoardMove = useCallback(
     (from: string, to: string, promotion?: PieceType): boolean => {
-      if (activeTab === 'review') return false;
+      if (isLoadingGame) return false;
       setIsAutoPlaying(false);
       const chess = new Chess(currentFen);
       try {
@@ -600,7 +634,7 @@ export default function App() {
         return false;
       }
     },
-    [activeTab, currentFen, currentPly, game.moves, goToPly, variationMoves.length]
+    [isLoadingGame, currentFen, currentPly, game.moves, goToPly, variationMoves.length]
   );
 
   const handlePlayPvUci = useCallback(
@@ -725,6 +759,7 @@ export default function App() {
           capturedByMover: move.captured,
           nextOpponentCaptured: targetGame.moves[i + 1]?.captured,
           movedToSquare: move.to,
+          afterRecaptureFen: targetGame.moves[i + 2]?.fen,
         });
         const legalMoveCount = countLegalMoves(move.fenBefore);
 
@@ -958,6 +993,59 @@ export default function App() {
     setVariationMoves([]);
   }, []);
 
+  const handleUndoVariationMove = useCallback(() => {
+    setVariationMoves((prev) => prev.slice(0, -1));
+  }, []);
+
+  const currentAiKey = currentPly > 0 ? `${game.id}:${currentPly}` : '';
+  const currentAiCommentary =
+    variationMoves.length === 0 && currentAiKey ? aiCommentaryByKey[currentAiKey] ?? null : null;
+  const currentAiLoading = Boolean(currentAiKey && aiLoadingKey === currentAiKey);
+  const currentAiError =
+    variationMoves.length === 0 && currentAiKey ? aiErrorByKey[currentAiKey] ?? null : null;
+
+  const handleRequestAiCommentary = useCallback(async () => {
+    if (variationMoves.length > 0 || currentPly <= 0) return;
+    const move = game.moves[currentPly - 1];
+    const review = reviewByPly[currentPly];
+    if (!move || !review) return;
+
+    const key = `${game.id}:${currentPly}`;
+    if (aiLoadingKey === key) return;
+
+    setAiLoadingKey(key);
+    setAiErrorByKey((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+
+    try {
+      const text = await fetchAiMoveCommentary(settings.aiReview, {
+        move,
+        review,
+        openingName: game.metadata.opening,
+      });
+      setAiCommentaryByKey((prev) => ({ ...prev, [key]: text }));
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'AI 点评请求失败，请检查配置后重试';
+      setAiErrorByKey((prev) => ({ ...prev, [key]: message }));
+    } finally {
+      setAiLoadingKey((prev) => (prev === key ? null : prev));
+    }
+  }, [
+    aiLoadingKey,
+    currentPly,
+    game.id,
+    game.metadata.opening,
+    game.moves,
+    reviewByPly,
+    settings.aiReview,
+    variationMoves.length,
+  ]);
+
   const handleStartCurrentReview = useCallback(() => {
     runGameReview(game);
   }, [runGameReview, game]);
@@ -1129,7 +1217,7 @@ export default function App() {
                   flipped={flipped}
                   boardTheme={settings.boardTheme}
                   moveInputMode={settings.moveInputMode}
-                  interactive={activeTab !== 'review'}
+                  interactive={!isLoadingGame}
                   lastMove={currentLastMove}
                   engineArrows={displayedEngineArrows}
                   showBestMoveArrow={displayedEngineArrows.length > 0}
@@ -1140,6 +1228,46 @@ export default function App() {
                 />
               </div>
             </div>
+
+            {/* Free Exploration (Variation Branch) Banner */}
+            {variationMoves.length > 0 && (
+              <div
+                data-testid="variation-exploration-banner"
+                role="status"
+                aria-live="polite"
+                className="ml-9 sm:ml-[42px] mt-1.5 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-[var(--accent-green)]/45 bg-[var(--bg-elevated)] text-xs"
+              >
+                <div className="min-w-0 flex items-center gap-2">
+                  <span className="inline-block w-2 h-2 rounded-full bg-[var(--accent-green)] shrink-0" aria-hidden="true" />
+                  <span className="font-semibold text-[var(--text-primary)] whitespace-nowrap">
+                    正在自由推演
+                  </span>
+                  <span className="text-[11px] text-[var(--text-muted)] truncate">
+                    {variationMoves.map((m) => m.san).join(' ')}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="variation-undo-btn"
+                    onClick={handleUndoVariationMove}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] font-medium transition-colors duration-200 ease-in-out cursor-pointer whitespace-nowrap"
+                  >
+                    <Undo2 className="w-3 h-3" aria-hidden="true" />
+                    悔一步
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="variation-return-main-btn"
+                    onClick={handleExitVariation}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--accent-green)] hover:bg-[var(--accent-green-hover)] text-white font-semibold transition-colors duration-200 ease-in-out cursor-pointer whitespace-nowrap"
+                  >
+                    <CornerDownLeft className="w-3 h-3" aria-hidden="true" />
+                    返回原路线
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Bottom Player Bar */}
             <div className="pl-9 sm:pl-[42px] min-w-0">
@@ -1213,6 +1341,11 @@ export default function App() {
                 whiteName={game.metadata.white}
                 blackName={game.metadata.black}
                 openingName={game.metadata.opening}
+                aiReviewEnabled={settings.aiReview.enabled}
+                aiCommentary={currentAiCommentary}
+                aiLoading={currentAiLoading}
+                aiError={currentAiError}
+                onRequestAiCommentary={handleRequestAiCommentary}
               />
             )}
 

@@ -486,15 +486,33 @@ interface EngineArrowsLayerProps {
   flipped: boolean;
 }
 
+function areEngineArrowsEqual(
+  prev: EngineArrowsLayerProps,
+  next: EngineArrowsLayerProps
+): boolean {
+  if (prev.flipped !== next.flipped) return false;
+  if (prev.arrows === next.arrows) return true;
+  if (prev.arrows.length !== next.arrows.length) return false;
+  for (let i = 0; i < prev.arrows.length; i++) {
+    const a = prev.arrows[i];
+    const b = next.arrows[i];
+    if (a.uci !== b.uci || a.from !== b.from || a.to !== b.to || a.pvIndex !== b.pvIndex) {
+      return false;
+    }
+  }
+  return true;
+}
+
 const EngineArrowsLayer = React.memo<EngineArrowsLayerProps>(({ arrows, flipped }) => {
   if (arrows.length === 0) return null;
   return (
     <svg
       viewBox="0 0 800 800"
       className="absolute inset-0 w-full h-full pointer-events-none z-25"
+      style={{ willChange: 'transform, opacity' }}
       aria-hidden="true"
     >
-      <g data-testid="engine-arrows-group">
+      <g data-testid="engine-arrows-group" style={{ willChange: 'transform, opacity' }}>
         {arrows.map((arrow) => {
           const style = getEngineArrowStyle(arrow.pvIndex);
           const geo = buildArrowLineAndHead(arrow.from, arrow.to, flipped, style, arrow.pvIndex);
@@ -521,7 +539,7 @@ const EngineArrowsLayer = React.memo<EngineArrowsLayerProps>(({ arrows, flipped 
       </g>
     </svg>
   );
-});
+}, areEngineArrowsEqual);
 
 interface UserArrowsLayerProps {
   userArrows: UserArrow[];

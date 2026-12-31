@@ -20,6 +20,13 @@ export type PieceStyleId = 'cburnett' | 'merida' | 'alpha';
 export type AccentColorId = 'red' | 'yellow' | 'green' | 'blue' | 'pink';
 export type MoveInputMode = 'click' | 'drag' | 'both';
 
+export interface AiReviewSettings {
+  enabled: boolean;
+  endpoint: string;
+  apiKey: string;
+  model: string;
+}
+
 export interface UserSettings {
   theme: 'light' | 'dark';
   boardTheme: BoardThemeId;
@@ -29,6 +36,7 @@ export interface UserSettings {
   showOpponentTheme: boolean;
   moveInputMode: MoveInputMode;
   enablePremove: boolean;
+  aiReview: AiReviewSettings;
 }
 
 export interface GameMetadata {

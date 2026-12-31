@@ -477,10 +477,10 @@ export function classifyMove(params: {
       onlyGoodMove = true;
     }
     clearlyBetterThanSecond =
-      winPctAfter - secondWinMover >= 5 || moverEvalAfterCp - secondCpMover >= 60;
+      isEngineBest || winPctAfter - secondWinMover >= 4 || moverEvalAfterCp - secondCpMover >= 45;
   }
 
-  const notCrushingBefore = !moverHadForcedMate && moverEvalBeforeCp <= 500;
+  const notCrushingBefore = !moverHadForcedMate && moverEvalBeforeCp <= 700;
   const isNearBestForBrilliant = isEngineBest || cpLoss <= 25;
 
   const opponentGaveChance =
@@ -556,6 +556,46 @@ export interface SacrificeCheckOptions {
   capturedByMover?: PieceType;
   nextOpponentCaptured?: PieceType;
   movedToSquare?: string;
+  afterRecaptureFen?: string;
+}
+
+function getExposedHighValuePieces(
+  chess: Chess,
+  targetColor: PieceColor
+): Map<string, number> {
+  const exposed = new Map<string, number>();
+  const oppColor: PieceColor = targetColor === 'w' ? 'b' : 'w';
+  const board = chess.board();
+  const files = 'abcdefgh';
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const piece = board[r][c];
+      if (!piece || piece.color !== targetColor) continue;
+      const val = PIECE_VALUES[piece.type];
+      if (val < 3) continue; // Only scan high-value pieces (N/B/R/Q)
+
+      const sq = `${files[c]}${8 - r}`;
+      const attackers = chess.attackers(sq as Parameters<Chess['attackers']>[0], oppColor);
+      if (attackers.length === 0) continue;
+
+      let attackedByLower = false;
+      for (const attSq of attackers) {
+        const attPiece = chess.get(attSq);
+        if (attPiece && PIECE_VALUES[attPiece.type] < val) {
+          attackedByLower = true;
+          break;
+        }
+      }
+
+      const undefended = !chess.isAttacked(sq as Parameters<Chess['isAttacked']>[0], targetColor);
+      if (attackedByLower || undefended) {
+        exposed.set(sq, val);
+      }
+    }
+  }
+
+  return exposed;
 }
 
 export function isMaterialSacrifice(
@@ -578,41 +618,65 @@ export function isMaterialSacrifice(
     ? PIECE_VALUES[options.capturedByMover]
     : 0;
 
-  // 2. Indirect sacrifice actually captured by the opponent on the very next half-move
+  // 2. Indirect sacrifice actually captured by the opponent on the very next half-move.
+  //    When afterRecaptureFen (ply + 2) is provided, skip ordinary equal trades (e.g. 8. Bh6 Bxh6 9. Qxh6)
+  //    where the mover immediately recaptures equal value.
   if (options?.nextOpponentCaptured) {
     const nextVal = PIECE_VALUES[options.nextOpponentCaptured];
     if (nextVal >= 3 && nextVal - capturedByMoverVal >= 2) {
-      return true;
+      if (options.afterRecaptureFen) {
+        const afterRecap = computeMaterialFromFen(options.afterRecaptureFen);
+        const diffAfterRecap =
+          moverColor === 'w' ? afterRecap.whiteAdvantage : -afterRecap.whiteAdvantage;
+        if (diffBefore - diffAfterRecap >= 2) {
+          return true;
+        }
+      } else {
+        return true;
+      }
     }
   }
 
-  // 3. Static hanging / under-defended high-value piece left en prise (e.g. 17...Be6!! leaving Qb6 to Bc5).
-  //    Skip unrelated already-hanging pieces when the mover is merely escaping check (e.g. 17. Kf1).
+  // 3. Full-board scan comparing before vs after:
+  //    (a) Detect any high-value piece (N/B/R/Q) newly entering a hanging / lower-value-attacked state
+  //    (b) Detect deliberately leaving an already-offered high-value piece en prise (e.g. 17...Be6!! leaving Qb6 to Bc5)
+  //    Skip unrelated pieces when the mover is merely escaping check (e.g. 17. Kf1).
   try {
     const chessBefore = new Chess(fenBefore);
     const wasInCheck = chessBefore.inCheck();
     const chessAfter = new Chess(fenAfter);
-    const oppMoves = chessAfter.moves({ verbose: true });
-    for (const m of oppMoves) {
-      if (!m.captured) continue;
-      const victimVal = PIECE_VALUES[m.captured];
-      if (victimVal < 3) continue; // Ignore pawns
 
-      // When escaping check, only treat it as a sacrifice if the moved piece itself lands en prise
-      if (wasInCheck && (!options?.movedToSquare || m.to !== options.movedToSquare)) {
+    const exposedBefore = getExposedHighValuePieces(chessBefore, moverColor);
+    const exposedAfter = getExposedHighValuePieces(chessAfter, moverColor);
+
+    // 3a. Newly exposed high-value piece anywhere on the board
+    for (const [sq, victimVal] of exposedAfter.entries()) {
+      if (capturedByMoverVal >= victimVal) continue;
+      if (wasInCheck && (!options?.movedToSquare || sq !== options.movedToSquare)) {
         continue;
       }
-
-      // Skip ordinary equal/favorable exchanges where mover already took a piece of >= value
-      if (capturedByMoverVal >= victimVal) continue;
-
-      const attackerVal = PIECE_VALUES[m.piece];
-      if (attackerVal < victimVal) {
+      const wasExposedSameSquare = exposedBefore.get(sq) === victimVal;
+      if (!wasExposedSameSquare) {
         return true;
       }
+    }
 
-      if (!chessAfter.isAttacked(m.to, moverColor)) {
-        return true;
+    // 3b. Deliberately keeping a high-value piece en prise to a legal opponent capture (when not escaping check)
+    if (!wasInCheck) {
+      const oppMoves = chessAfter.moves({ verbose: true });
+      for (const m of oppMoves) {
+        if (!m.captured) continue;
+        const victimVal = PIECE_VALUES[m.captured];
+        if (victimVal < 3) continue;
+        if (capturedByMoverVal >= victimVal) continue;
+
+        const attackerVal = PIECE_VALUES[m.piece];
+        if (attackerVal < victimVal) {
+          return true;
+        }
+        if (!chessAfter.isAttacked(m.to, moverColor)) {
+          return true;
+        }
       }
     }
   } catch {
@@ -795,6 +859,20 @@ export const CLASSIFICATION_META: Record<MoveClassification, ClassificationMeta>
   },
 };
 
+function pickTemplate(templates: string[], seed: number): string {
+  if (templates.length === 0) return '';
+  const idx = Math.abs(seed) % templates.length;
+  return templates[idx];
+}
+
+function getMoveSeed(move: ParsedMove): number {
+  let sum = move.ply * 31 + move.moveNumber * 17;
+  for (let i = 0; i < move.san.length; i++) {
+    sum += move.san.charCodeAt(i) * (i + 3);
+  }
+  return sum;
+}
+
 export function generateMoveExplanation(
   move: ParsedMove,
   review: MoveReviewData,
@@ -805,6 +883,20 @@ export function generateMoveExplanation(
     ? `${move.moveNumber}${move.color === 'w' ? '. ' : '... '}${review.bestMoveSan}`
     : null;
   const evalAfterStr = formatEvalScore(review.evalAfter);
+  const seed = getMoveSeed(move);
+
+  const isCapture = Boolean(move.captured);
+  const isCastle = move.flags.includes('k') || move.flags.includes('q');
+  const isPawnPush = move.piece === 'p';
+  const phase =
+    move.moveNumber <= 10 ? '开局' : move.moveNumber <= 28 ? '中局' : '残局';
+
+  const moverEvalAfterCp =
+    move.color === 'w'
+      ? evalToEffectiveCp(review.evalAfter)
+      : -evalToEffectiveCp(review.evalAfter);
+  const stance: 'ahead' | 'equal' | 'behind' =
+    moverEvalAfterCp >= 120 ? 'ahead' : moverEvalAfterCp <= -120 ? 'behind' : 'equal';
 
   const oppHasMate =
     review.evalAfter.mate !== null &&
@@ -824,50 +916,206 @@ export function generateMoveExplanation(
   switch (review.classification) {
     case 'brilliant':
       if (moverHasMate) {
-        return `绝妙弃子！${moveLabel} 牺牲子力撕开防线，强制将杀（${evalAfterStr}）。`;
+        return pickTemplate(
+          [
+            `绝妙弃子！${moveLabel} 牺牲子力撕开防线，强制将杀（${evalAfterStr}）。`,
+            `惊艳杀着！${moveLabel} 以子力换取直达王城的通道，对手已无解（${evalAfterStr}）。`,
+          ],
+          seed
+        );
       }
-      return `弃子战术！${moveLabel} 精准舍弃材料换取决定性攻势，对手难以招架。`;
+      return pickTemplate(
+        [
+          `妙手弃子！${moveLabel} 精准舍弃子力换取决定性攻势，对手防线难以为继。`,
+          `胆识与算路兼备！${moveLabel} 巧妙暴露高价值子力诱导对手，彻底掌控主动权。`,
+          `极具想象力的弃子战术！${moveLabel} 打开关键攻击线，局面评估保持在 ${evalAfterStr}。`,
+          `神来之笔！${moveLabel} 放弃眼前得失换来长期压制与杀机，尽显大局观。`,
+        ],
+        seed
+      );
 
     case 'great':
-      return `唯一维持优势/防守的佳着，${moveLabel} 精准抓住了局面转折点。`;
+      return pickTemplate(
+        [
+          `关键时刻的唯一佳着！${moveLabel} 精准守住阵脚并抓住局面转折点（${evalAfterStr}）。`,
+          `力挽狂澜的好棋！${moveLabel} 在诸多候选中脱颖而出，评估维持在 ${evalAfterStr}。`,
+          `极具分量的一手！${moveLabel} 精准回应对手威胁，牢牢把控${phase}节奏。`,
+          `判断十分犀利！${moveLabel} 几乎是当前唯一能维持高胜率的走法。`,
+        ],
+        seed
+      );
 
     case 'book':
       return openingName
-        ? `属于「${openingName}」经典开局谱着，稳步展开子力。`
-        : `开局理论谱着，符合经典出子与中心争夺原则。`;
+        ? pickTemplate(
+            [
+              `属于「${openingName}」经典开局谱着，稳步展开子力并争夺中心。`,
+              `遵循「${openingName}」主流谱着，${moveLabel} 兼顾出子效率与王的安全。`,
+              `经典的「${openingName}」开局谱着，保持局面弹性并为中局布局。`,
+            ],
+            seed
+          )
+        : pickTemplate(
+            [
+              `开局理论谱着，符合经典出子与中心争夺原则。`,
+              `稳健的理论谱着，快速协调子力准备进入中局对抗。`,
+              `主流开局谱着，不失中心控制且阵型扎实。`,
+            ],
+            seed
+          );
 
-    case 'best':
+    case 'best': {
       if (move.isCheckmate) {
-        return `绝杀一击！${moveLabel} 直接将死对手，终结整盘对局。`;
+        return pickTemplate(
+          [
+            `绝杀一击！${moveLabel} 直接将死对手，干净利落地终结整盘对局。`,
+            `致命终结！${moveLabel} 封死对方老王所有退路，精彩夺胜。`,
+          ],
+          seed
+        );
       }
       if (moverHasMate) {
-        return `引擎首选！${moveLabel} 引导进入强制杀棋路线（${evalAfterStr}）。`;
+        return pickTemplate(
+          [
+            `引擎首选！${moveLabel} 引导进入强制杀棋路线（${evalAfterStr}）。`,
+            `致命连击！${moveLabel} 已锁死胜局，接下来是强制将杀序列（${evalAfterStr}）。`,
+          ],
+          seed
+        );
       }
-      return `引擎首选最佳着法，精准保持并扩大当前局面优势（评估 ${evalAfterStr}）。`;
+      if (isCastle) {
+        return pickTemplate(
+          [
+            `及时的王车易位！${moveLabel} 保障王的安全同时连通双车（${evalAfterStr}）。`,
+            `教科书般的易位，${moveLabel} 让阵型更紧凑，评估 ${evalAfterStr}。`,
+          ],
+          seed
+        );
+      }
+      if (move.isCheck) {
+        return pickTemplate(
+          [
+            `精准的先手将军！${moveLabel} 迫使对手被动应对，牢牢掌控${phase}主动（${evalAfterStr}）。`,
+            `节奏明快！${moveLabel} 带将调整子力，有效压制对方防线（${evalAfterStr}）。`,
+          ],
+          seed
+        );
+      }
+      if (isCapture) {
+        return pickTemplate(
+          [
+            `精准兑子！${moveLabel} 简化局面并稳固优势，评估 ${evalAfterStr}。`,
+            `果断吃子！${moveLabel} 夺取关键点位与子力主动，当前评估 ${evalAfterStr}。`,
+            `干净利落的战术捕捉，${moveLabel} 让对手失去防守支点（${evalAfterStr}）。`,
+          ],
+          seed
+        );
+      }
+      if (isPawnPush) {
+        return pickTemplate(
+          [
+            `扎实的推进！${moveLabel} 拓展空间并限制对方子力活动（${evalAfterStr}）。`,
+            `细腻的兵型调整，${moveLabel} 为${phase}争夺埋下伏笔（评估 ${evalAfterStr}）。`,
+            `关键兵推进！${moveLabel} 巩固中心结构，局势稳健向好（${evalAfterStr}）。`,
+          ],
+          seed
+        );
+      }
+      const stancePool =
+        stance === 'ahead'
+          ? [
+              `精准的强势延续，${moveLabel} 稳步扩大场上优势（评估 ${evalAfterStr}）。`,
+              `丝毫不给对手喘息机会，${moveLabel} 让优势持续滚大（${evalAfterStr}）。`,
+              `子力调度十分老练，${moveLabel} 不断加深对局面的控制（${evalAfterStr}）。`,
+              `最优选择！${moveLabel} 在${phase}阶段保持极高行棋效率（${evalAfterStr}）。`,
+            ]
+          : stance === 'behind'
+            ? [
+                `顽强的最佳防守！${moveLabel} 最大限度化解了对手压力（评估 ${evalAfterStr}）。`,
+                `冷静应对！在被动局面下 ${moveLabel} 找到了最有韧性的续着（${evalAfterStr}）。`,
+                `防守到位，${moveLabel} 拖慢了对手进攻节奏（${evalAfterStr}）。`,
+              ]
+            : [
+                `引擎首选！${moveLabel} 保持子力高度协调，局面稳健均衡（${evalAfterStr}）。`,
+                `非常细腻的位置棋，${moveLabel} 悄悄改善了己方配置（${evalAfterStr}）。`,
+                `大局观出色！${moveLabel} 兼顾攻防，为下一阶段争夺蓄力（${evalAfterStr}）。`,
+                `滴水不漏的选择，${moveLabel} 在均势中占据有利先机（${evalAfterStr}）。`,
+              ];
+      return pickTemplate(stancePool, seed);
+    }
 
     case 'excellent':
-      return `非常稳健的高质量着法，与引擎首选几乎无差距（评估 ${evalAfterStr}）。`;
+      return pickTemplate(
+        [
+          `高质量的稳健走法，${moveLabel} 与引擎首选几乎无差距（${evalAfterStr}）。`,
+          `行棋非常扎实，${moveLabel} 保持了良好的阵型弹性（评估 ${evalAfterStr}）。`,
+          `流畅的${phase}过渡！${moveLabel} 让对手难以寻找突破口（${evalAfterStr}）。`,
+          `计算准确，${moveLabel} 在保持主动的同时兼顾了安全性（${evalAfterStr}）。`,
+        ],
+        seed
+      );
 
     case 'good':
       return bestLabel && review.bestMoveUci !== move.uci
-        ? `合理的实战着法，局面保持平稳；若想更精确可考虑 ${bestLabel}。`
-        : `稳健合理的过渡着法，未给对手留下可乘之机。`;
+        ? pickTemplate(
+            [
+              `合理的实战着法，局面保持平稳；若想更精确可考虑 ${bestLabel}。`,
+              `整体思路清晰，${moveLabel} 稳住阵型，稍优的替代方案是 ${bestLabel}。`,
+              `稳健的一手，${moveLabel} 未给对手明显机会；更锐利的是 ${bestLabel}。`,
+            ],
+            seed
+          )
+        : pickTemplate(
+            [
+              `稳健合理的过渡着法，未给对手留下可乘之机。`,
+              `思路连贯的实战选择，当前评估 ${evalAfterStr}。`,
+              `阵型维持得不错，继续围绕核心计划推进即可。`,
+            ],
+            seed
+          );
 
     case 'interesting':
-      return `富有攻击性的趣着！虽非引擎绝对首选，但大幅提升了局面复杂度与实战压力。`;
+      return pickTemplate(
+        [
+          `富有攻击性的趣着！虽非绝对首选，但大幅提升了${phase}复杂度与实战压力。`,
+          `极具侵略性的尝试！${moveLabel} 主动挑起战术变化，考验对手算路（${evalAfterStr}）。`,
+          `勇于制造麻烦！${moveLabel} 偏离平稳路线，让对手很难轻松应对。`,
+        ],
+        seed
+      );
 
     case 'inaccuracy':
       if (bestLabel) {
-        return `稍显疑着（评估变至 ${evalAfterStr}），更好的选择是 ${bestLabel}，可争取更主动的局面。`;
+        return pickTemplate(
+          [
+            `稍显疑着（评估变至 ${evalAfterStr}），更紧凑的选择是 ${bestLabel}。`,
+            `节奏略缓，${moveLabel} 让对手获得喘息空间（${evalAfterStr}）；建议改走 ${bestLabel}。`,
+            `小幅精确度损失（${evalAfterStr}），若换作 ${bestLabel} 能保持更强压迫。`,
+          ],
+          seed
+        );
       }
-      return `略失紧凑的疑着（评估 ${evalAfterStr}），让对手获得了喘息与反击空间。`;
+      return pickTemplate(
+        [
+          `略失紧凑的疑着（评估 ${evalAfterStr}），让对手获得了反击与调整空间。`,
+          `稍有松懈，${moveLabel} 使局面张力有所下降（评估 ${evalAfterStr}）。`,
+        ],
+        seed
+      );
 
     case 'mistake':
       if (oppHasMate) {
-        return `严重错着！此手令防线出现破绽（评估 ${evalAfterStr}），${bestLabel ? `更好的防守是 ${bestLabel}` : '存在更稳妥的防守方案'}。`;
+        return `严重错着！此手令防线出现致命破绽（评估 ${evalAfterStr}），${bestLabel ? `更好的防守是 ${bestLabel}` : '存在更稳妥的防守方案'}。`;
       }
       return bestLabel
-        ? `明显错着（胜率损失 ${review.winLoss.toFixed(0)}%，评估 ${evalAfterStr}），更好的下法是 ${bestLabel}，可稳住局面。`
+        ? pickTemplate(
+            [
+              `明显错着（胜率损失 ${review.winLoss.toFixed(0)}%，评估 ${evalAfterStr}），改走 ${bestLabel} 可稳住局面。`,
+              `决策偏软！${moveLabel} 丢失了重要主动权（${evalAfterStr}），更好的选择是 ${bestLabel}。`,
+              `出现战术疏漏（评估滑落至 ${evalAfterStr}），推荐通过 ${bestLabel} 及时止损。`,
+            ],
+            seed
+          )
         : `明显错着（评估 ${evalAfterStr}），丢失了重要的局面主动权。`;
 
     case 'miss':
@@ -877,7 +1125,13 @@ export function generateMoveExplanation(
           : `错失良机！本手错过了直接将杀对手的战术机会（评估 ${evalAfterStr}）。`;
       }
       return bestLabel
-        ? `错失良机！对手刚露出破绽，但 ${moveLabel} 未能抓住最佳反击（评估 ${evalAfterStr}），更好的下法是 ${bestLabel}。`
+        ? pickTemplate(
+            [
+              `错失良机！对手刚露出破绽，但 ${moveLabel} 未能抓住反击（评估 ${evalAfterStr}），最佳是 ${bestLabel}。`,
+              `遗憾擦肩！这里其实藏着 ${bestLabel} 的犀利打击，实战 ${moveLabel} 放过了机会（${evalAfterStr}）。`,
+            ],
+            seed
+          )
         : `错失良机！未能抓住对手留下的关键战术反击机会（评估 ${evalAfterStr}）。`;
 
     case 'blunder':
@@ -885,7 +1139,13 @@ export function generateMoveExplanation(
         return `致命漏着！评估暴跌至 ${evalAfterStr}，${bestLabel ? `更好的防守是 ${bestLabel}，可避免被直接将杀。` : '直接放任对手形成杀棋。'}`;
       }
       return bestLabel
-        ? `严重漏着（评估骤降至 ${evalAfterStr}），更好的下法是 ${bestLabel}，可避免丢子或崩盘。`
+        ? pickTemplate(
+            [
+              `严重漏着（评估骤降至 ${evalAfterStr}），更好的下法是 ${bestLabel}，可避免丢子或崩盘。`,
+              `重大失误！${moveLabel} 让局面急转直下（${evalAfterStr}），这里应当优先走 ${bestLabel}。`,
+            ],
+            seed
+          )
         : `严重漏着（评估骤降至 ${evalAfterStr}），导致局势瞬间逆转。`;
 
     case 'forced':

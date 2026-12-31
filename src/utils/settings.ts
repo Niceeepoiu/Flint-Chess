@@ -8,6 +8,13 @@ import type {
 
 const STORAGE_KEY = 'flint_chess_settings_v1';
 
+export const DEFAULT_AI_REVIEW_SETTINGS = {
+  enabled: false,
+  endpoint: 'https://api.openai.com/v1',
+  apiKey: '',
+  model: 'gpt-4o-mini',
+};
+
 export const DEFAULT_SETTINGS: UserSettings = {
   theme: 'light',
   boardTheme: 'lichess-brown',
@@ -17,6 +24,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   showOpponentTheme: true,
   moveInputMode: 'both',
   enablePremove: true,
+  aiReview: { ...DEFAULT_AI_REVIEW_SETTINGS },
 };
 
 export interface MoveInputModeOption {
@@ -187,6 +195,22 @@ export function loadUserSettings(): UserSettings {
         typeof parsed.enablePremove === 'boolean'
           ? parsed.enablePremove
           : DEFAULT_SETTINGS.enablePremove,
+      aiReview: {
+        enabled:
+          typeof parsed.aiReview?.enabled === 'boolean'
+            ? parsed.aiReview.enabled
+            : DEFAULT_AI_REVIEW_SETTINGS.enabled,
+        endpoint:
+          typeof parsed.aiReview?.endpoint === 'string' && parsed.aiReview.endpoint.trim()
+            ? parsed.aiReview.endpoint.trim()
+            : DEFAULT_AI_REVIEW_SETTINGS.endpoint,
+        apiKey:
+          typeof parsed.aiReview?.apiKey === 'string' ? parsed.aiReview.apiKey : '',
+        model:
+          typeof parsed.aiReview?.model === 'string' && parsed.aiReview.model.trim()
+            ? parsed.aiReview.model.trim()
+            : DEFAULT_AI_REVIEW_SETTINGS.model,
+      },
     };
   } catch {
     return DEFAULT_SETTINGS;

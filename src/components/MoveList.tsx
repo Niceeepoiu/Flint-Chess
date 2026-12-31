@@ -140,15 +140,15 @@ const MoveListInner: React.FC<MoveListProps> = ({
       {variationMoves.length > 0 && (
         <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[var(--bg-panel)] border-b border-[var(--border-subtle)] text-xs">
           <span className="text-[var(--text-secondary)] truncate">
-            试走变例：{variationMoves.map((m) => m.san).join(' ')}
+            正在自由推演：{variationMoves.map((m) => m.san).join(' ')}
           </span>
           <button
             type="button"
             onClick={onExitVariation}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--accent-green)] text-white font-medium whitespace-nowrap shrink-0 hover:bg-[var(--accent-green-hover)] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--accent-green)] text-white font-medium whitespace-nowrap shrink-0 hover:bg-[var(--accent-green-hover)] transition-colors duration-200 ease-in-out cursor-pointer"
           >
             <CornerDownLeft className="w-3 h-3" />
-            返回主线
+            返回原路线
           </button>
         </div>
       )}
