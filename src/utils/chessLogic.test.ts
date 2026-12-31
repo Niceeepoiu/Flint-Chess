@@ -23,6 +23,7 @@ import {
   generateMoveExplanation,
   getBotThinkDelayMs,
   getPremoveTargets,
+  isMaterialSacrifice,
   isValidPremoveMove,
   mapEloToStockfishOptions,
   parseChessComGames,
@@ -1111,5 +1112,88 @@ test('parses custom FEN and PGN inputs cleanly and rejects invalid syntax with C
   // Invalid PGN throws Chinese message
   assert.throws(() => parseCustomPositionInput('not a valid chess input'), /无法识别|未检测到/);
 });
+
+test('detects indirect sacrifices like 17...Be6!! and relaxes brilliant thresholds appropriately', () => {
+  const fischer = parsePgnGame(FISCHER_BYRNE_PGN);
+  const be6Idx = fischer.moves.findIndex((m) => m.moveNumber === 17 && m.color === 'b' && m.san === 'Be6');
+  assert.ok(be6Idx >= 0, 'expected to find 17...Be6 in Game of the Century');
+  const be6Move = fischer.moves[be6Idx];
+  const nextMove = fischer.moves[be6Idx + 1]; // 18. Bxb6
+
+  // Even without looking ahead, static scan catches Queen on b6 attacked by Bishop on c5 (3 < 9)
+  assert.equal(
+    isMaterialSacrifice(be6Move.fenBefore, be6Move.fen, 'b'),
+    true
+  );
+
+  // With lookahead capture info it also returns true
+  assert.equal(
+    isMaterialSacrifice(be6Move.fenBefore, be6Move.fen, 'b', {
+      capturedByMover: be6Move.captured,
+      nextOpponentCaptured: nextMove?.captured,
+    }),
+    true
+  );
+
+  // Check-escape move 17. Kf1 should NOT falsely flag already-hanging Rd1 as a sacrifice
+  const kf1Move = fischer.moves[be6Idx - 1]; // 17. Kf1
+  assert.equal(kf1Move.san, 'Kf1');
+  assert.equal(
+    isMaterialSacrifice(kf1Move.fenBefore, kf1Move.fen, 'w', {
+      capturedByMover: kf1Move.captured,
+      nextOpponentCaptured: be6Move.captured,
+      movedToSquare: kf1Move.to,
+    }),
+    false
+  );
+
+  // Small cpLoss (<= 25) + clear edge over second-best triggers brilliant even if not literally #1 due to depth jitter
+  const be6Class = classifyMove({
+    evalBefore: { cp: -220, mate: null, depth: 12, pvUci: ['g7d4'], pvSan: ['Bd4'], multipv: 1 },
+    evalAfter: { cp: -205, mate: null, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
+    color: 'b',
+    playedUci: be6Move.uci,
+    bestMoveUci: 'g7d4',
+    secondBestEval: { cp: -80, mate: null, depth: 12, pvUci: ['a7a6'], pvSan: ['a6'], multipv: 2 },
+    moveNumber: 17,
+    isSacrifice: true,
+  });
+  assert.equal(be6Class.classification, 'brilliant');
+
+  // Ordinary equal queen trade is NOT treated as a sacrifice
+  const tradeFenBefore = '3rq1k1/5ppp/8/8/8/8/5PPP/3RQ1K1 w - - 0 20';
+  const tradeFenAfter = '3rQ1k1/5ppp/8/8/8/8/5PPP/3R2K1 b - - 0 20';
+  assert.equal(
+    isMaterialSacrifice(tradeFenBefore, tradeFenAfter, 'w', {
+      capturedByMover: 'q',
+      nextOpponentCaptured: 'q',
+    }),
+    false
+  );
+
+  // Already crushing (> +5.0) or forced mate positions should NOT be labeled brilliant
+  const crushing = classifyMove({
+    evalBefore: { cp: 650, mate: null, depth: 12, pvUci: ['d1d4'], pvSan: ['Rxd4'], multipv: 1 },
+    evalAfter: { cp: 660, mate: null, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
+    color: 'w',
+    playedUci: 'd1d4',
+    bestMoveUci: 'd1d4',
+    moveNumber: 24,
+    isSacrifice: true,
+  });
+  assert.notEqual(crushing.classification, 'brilliant');
+
+  const forcedMate = classifyMove({
+    evalBefore: { cp: null, mate: 3, depth: 12, pvUci: ['d1d4'], pvSan: ['Rxd4'], multipv: 1 },
+    evalAfter: { cp: null, mate: 2, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
+    color: 'w',
+    playedUci: 'd1d4',
+    bestMoveUci: 'd1d4',
+    moveNumber: 24,
+    isSacrifice: true,
+  });
+  assert.notEqual(forcedMate.classification, 'brilliant');
+});
+
 
 

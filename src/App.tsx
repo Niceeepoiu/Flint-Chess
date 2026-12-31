@@ -124,6 +124,8 @@ export default function App() {
   });
   const [reviewByPly, setReviewByPly] = useState<Record<number, MoveReviewData>>({});
   const [isReviewing, setIsReviewing] = useState(false);
+  const [isLoadingGame, setIsLoadingGame] = useState(false);
+  const [reviewStatusText, setReviewStatusText] = useState('');
   const [reviewProgress, setReviewProgress] = useState({ done: 0, total: 0 });
   const reviewSessionRef = useRef(0);
   const evalRequestIdRef = useRef(0);
@@ -665,13 +667,18 @@ export default function App() {
 
     const sessionId = ++reviewSessionRef.current;
     setIsReviewing(true);
+    setReviewStatusText('正在准备 Stockfish 引擎…');
     setReviewProgress({ done: 0, total: targetGame.moves.length });
+
+    // Yield one frame so the spinner & progress card paint immediately before analysis begins
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    if (reviewSessionRef.current !== sessionId) return;
 
     try {
       await sharedStockfish.stopCurrentSearch();
       if (reviewSessionRef.current !== sessionId) return;
 
-      const reviewDepth = 6;
+      const reviewDepth = 10;
       const evalMap: Record<number, PositionAnalysis> = {};
 
       const initAnalysis = await sharedStockfish.analyzePosition(targetGame.initialFen, {
@@ -685,6 +692,7 @@ export default function App() {
         setEvalByPly((prev) => ({ ...prev, 0: initAnalysis.lines[0] }));
       }
 
+      setReviewStatusText('Stockfish 深度分析中');
       let prevReview: MoveReviewData | null = null;
 
       for (let i = 0; i < targetGame.moves.length; i++) {
@@ -713,7 +721,11 @@ export default function App() {
         const bestMoveSan =
           bestMoveUci ? uciListToSan(move.fenBefore, [bestMoveUci])[0] || bestMoveUci : null;
 
-        const sacrifice = isMaterialSacrifice(move.fenBefore, move.fen, move.color);
+        const sacrifice = isMaterialSacrifice(move.fenBefore, move.fen, move.color, {
+          capturedByMover: move.captured,
+          nextOpponentCaptured: targetGame.moves[i + 1]?.captured,
+          movedToSquare: move.to,
+        });
         const legalMoveCount = countLegalMoves(move.fenBefore);
 
         const classified = classifyMove({
@@ -755,6 +767,9 @@ export default function App() {
         setEvalByPly((prev) => ({ ...prev, [move.ply]: evalAfter }));
         setReviewByPly((prev) => ({ ...prev, [move.ply]: reviewEntry }));
         setReviewProgress({ done: i + 1, total: targetGame.moves.length });
+
+        // Yield back to the event loop between moves so UI stays crisp and responsive
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
     } catch {
       if (reviewSessionRef.current === sessionId) {
@@ -763,6 +778,7 @@ export default function App() {
     } finally {
       if (reviewSessionRef.current === sessionId) {
         setIsReviewing(false);
+        setReviewStatusText('');
       }
     }
   }, [showToast]);
@@ -785,6 +801,7 @@ export default function App() {
     reviewSessionRef.current++;
     sharedStockfish.stopCurrentSearch().catch(() => {});
     setIsReviewing(false);
+    setReviewStatusText('');
   }, []);
 
   const reviewSummary = useMemo(() => {
@@ -813,9 +830,9 @@ export default function App() {
     [currentPly, game.moves, goToPly, reviewByPly, showToast]
   );
 
-  // Load new PGN game (triggers auto-review via game state change, and fetches Chess.com avatars when applicable)
+  // Load new PGN game (flips immediately into loading state, yields a frame, then parses & starts review)
   const handleLoadPgn = useCallback(
-    (
+    async (
       rawPgn: string,
       title?: string,
       importInfo?: {
@@ -825,6 +842,11 @@ export default function App() {
         perspectiveColor?: 'w' | 'b';
       }
     ) => {
+      setIsLoadingGame(true);
+      setReviewStatusText('正在解析棋谱…');
+      // Yield one frame so spinners & disabled states paint immediately before PGN parsing
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
       try {
         reviewSessionRef.current++;
         setIsReviewing(false);
@@ -869,6 +891,9 @@ export default function App() {
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'PGN 解析失败';
         showToast(msg, 'error');
+      } finally {
+        setIsLoadingGame(false);
+        setReviewStatusText((prev) => (prev === '正在解析棋谱…' ? '' : prev));
       }
     },
     [showToast]
@@ -1028,13 +1053,17 @@ export default function App() {
                     ? ` · ${game.metadata.event}`
                     : ''}
                 </span>
-                {isReviewing && (
+                {(isLoadingGame || isReviewing) && (
                   <span
                     data-testid="header-review-progress"
                     className="hidden md:inline-flex items-center gap-1.5 text-[11px] font-mono-tabular text-[var(--text-muted)] shrink-0"
                   >
                     <Loader2 className="w-3 h-3 animate-spin text-[var(--accent-green)]" />
-                    正在复盘 {reviewProgress.done}/{reviewProgress.total} ({reviewPct}%)
+                    {isLoadingGame
+                      ? '正在解析棋谱…'
+                      : reviewProgress.total > 0
+                        ? `正在复盘 ${reviewProgress.done}/${reviewProgress.total} (${reviewPct}%)`
+                        : reviewStatusText || '正在准备分析…'}
                   </span>
                 )}
               </div>
@@ -1054,8 +1083,9 @@ export default function App() {
                 <button
                   type="button"
                   data-testid="open-import-btn"
+                  disabled={isLoadingGame}
                   onClick={() => setImportOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[var(--accent-green)] hover:bg-[var(--accent-green-hover)] text-white text-xs font-semibold transition-colors duration-150 ease-out cursor-pointer whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[var(--accent-green)] hover:bg-[var(--accent-green-hover)] text-white text-xs font-semibold transition-colors duration-200 ease-in-out cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                 >
                   <FolderOpen className="w-3.5 h-3.5" />
                   导入对局
@@ -1171,6 +1201,8 @@ export default function App() {
                 reviewByPly={reviewByPly}
                 summary={reviewSummary}
                 isReviewing={isReviewing}
+                isLoadingGame={isLoadingGame}
+                reviewStatusText={reviewStatusText}
                 reviewProgress={reviewProgress}
                 onStartReview={handleStartCurrentReview}
                 onCancelReview={handleCancelReview}
@@ -1381,6 +1413,7 @@ export default function App() {
 
       <ImportModal
         open={importOpen}
+        isLoadingGame={isLoadingGame}
         onClose={() => setImportOpen(false)}
         onLoadPgn={handleLoadPgn}
         onError={(msg) => showToast(msg, 'error')}

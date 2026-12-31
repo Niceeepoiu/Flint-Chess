@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronRight, Compass, RefreshCw, Square } from 'lucide-react';
+import { ChevronRight, Compass, Loader2, RefreshCw, Square } from 'lucide-react';
 import type {
   MoveClassification,
   MoveReviewData,
@@ -20,6 +20,8 @@ interface ReviewSummaryProps {
   reviewByPly: Record<number, MoveReviewData>;
   summary: ReviewSummaryStats | null;
   isReviewing: boolean;
+  isLoadingGame?: boolean;
+  reviewStatusText?: string;
   reviewProgress: { done: number; total: number };
   onStartReview: () => void;
   onCancelReview: () => void;
@@ -38,6 +40,8 @@ const ReviewSummaryInner: React.FC<ReviewSummaryProps> = ({
   reviewByPly,
   summary,
   isReviewing,
+  isLoadingGame = false,
+  reviewStatusText = '',
   reviewProgress,
   onStartReview,
   onCancelReview,
@@ -137,26 +141,42 @@ const ReviewSummaryInner: React.FC<ReviewSummaryProps> = ({
 
   return (
     <div className="flex flex-col gap-1.5 text-xs animate-tab-in">
-      {/* Progress Bar (during auto-review) OR Action Row */}
-      {isReviewing ? (
-        <div className="p-2 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-1.5">
+      {/* Explicit Loading / Progress Bar (during game parse or Stockfish review) OR Action Row */}
+      {isLoadingGame || isReviewing ? (
+        <div
+          data-testid="review-loading-card"
+          role="status"
+          aria-live="polite"
+          className="p-2 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-1.5"
+        >
           <div className="flex items-center justify-between gap-2">
-            <span className="font-medium text-[var(--text-primary)] font-mono-tabular">
-              正在复盘 {reviewProgress.done}/{reviewProgress.total} 步…
+            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)] font-mono-tabular min-w-0 truncate">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-green)] shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {isLoadingGame
+                  ? reviewStatusText || '正在解析棋谱…'
+                  : reviewProgress.done > 0
+                    ? `${reviewStatusText || 'Stockfish 深度分析中'} (${reviewProgress.done}/${reviewProgress.total} 步)…`
+                    : `${reviewStatusText || '正在准备 Stockfish 引擎…'}`}
+              </span>
             </span>
-            <button
-              type="button"
-              onClick={onCancelReview}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--accent-red)] text-white text-[11px] font-medium hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Square className="w-2.5 h-2.5 fill-current" />
-              停止
-            </button>
+            {isReviewing && (
+              <button
+                type="button"
+                onClick={onCancelReview}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--accent-red)] text-white text-[11px] font-medium hover:opacity-90 transition-opacity duration-200 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Square className="w-2.5 h-2.5 fill-current" />
+                停止
+              </button>
+            )}
           </div>
           <div className="w-full h-1.5 rounded-full bg-[var(--bg-panel)] overflow-hidden">
             <div
-              className="h-full bg-[var(--accent-green)] transition-[width] duration-200"
-              style={{ width: `${pct}%` }}
+              className={`h-full bg-[var(--accent-green)] transition-[width] duration-200 ${
+                isLoadingGame || reviewProgress.done === 0 ? 'animate-pulse' : ''
+              }`}
+              style={{ width: `${isLoadingGame ? 100 : Math.max(4, pct)}%` }}
             />
           </div>
         </div>
@@ -166,7 +186,7 @@ const ReviewSummaryInner: React.FC<ReviewSummaryProps> = ({
             type="button"
             data-testid="generate-review-btn"
             onClick={onStartReview}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-[var(--accent-green)] hover:bg-[var(--accent-green-hover)] text-white font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-[var(--accent-green)] hover:bg-[var(--accent-green-hover)] text-white font-semibold transition-colors duration-200 ease-in-out cursor-pointer whitespace-nowrap"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             {summary ? '重新复盘分析' : '开始复盘分析'}
@@ -176,7 +196,7 @@ const ReviewSummaryInner: React.FC<ReviewSummaryProps> = ({
               type="button"
               data-testid="next-mistake-btn"
               onClick={() => onJumpNextClassification(['blunder', 'miss', 'mistake', 'inaccuracy'])}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-strong)] text-[var(--text-primary)] font-medium transition-colors duration-200 ease-in-out cursor-pointer whitespace-nowrap shrink-0"
             >
               下一处错着
               <ChevronRight className="w-3.5 h-3.5" />

@@ -459,19 +459,29 @@ export function classifyMove(params: {
   const accuracy = winLossToAccuracy(winLoss);
   const isEngineBest = bestMoveUci !== null && playedUci === bestMoveUci;
 
-  // Check if there was a huge gap to 2nd best move (Great move detection)
-  let onlyGoodMove = false;
-  if (isEngineBest && secondBestEval) {
-    const secondWinWhite = evalToWinPercent(secondBestEval);
-    const secondWinMover = color === 'w' ? secondWinWhite : 100 - secondWinWhite;
-    if (winPctAfter - secondWinMover >= 12 && winPctAfter >= 40) {
-      onlyGoodMove = true;
-    }
-  }
-
+  const moverEvalBeforeCp = color === 'w' ? cpBefore : -cpBefore;
+  const moverEvalAfterCp = color === 'w' ? cpAfter : -cpAfter;
   const moverHadForcedMate =
     evalBefore.mate !== null &&
     ((color === 'w' && evalBefore.mate > 0) || (color === 'b' && evalBefore.mate < 0));
+
+  // Check if there was a meaningful gap to 2nd best move (Great & Brilliant move detection)
+  let onlyGoodMove = false;
+  let clearlyBetterThanSecond = isEngineBest || cpLoss <= 15;
+  if (secondBestEval) {
+    const secondWinWhite = evalToWinPercent(secondBestEval);
+    const secondWinMover = color === 'w' ? secondWinWhite : 100 - secondWinWhite;
+    const secondCpWhite = evalToEffectiveCp(secondBestEval);
+    const secondCpMover = color === 'w' ? secondCpWhite : -secondCpWhite;
+    if (isEngineBest && winPctAfter - secondWinMover >= 12 && winPctAfter >= 40) {
+      onlyGoodMove = true;
+    }
+    clearlyBetterThanSecond =
+      winPctAfter - secondWinMover >= 5 || moverEvalAfterCp - secondCpMover >= 60;
+  }
+
+  const notCrushingBefore = !moverHadForcedMate && moverEvalBeforeCp <= 500;
+  const isNearBestForBrilliant = isEngineBest || cpLoss <= 25;
 
   const opponentGaveChance =
     prevOpponentClassification === 'blunder' ||
@@ -483,7 +493,14 @@ export function classifyMove(params: {
 
   if (moveNumber <= 4 && winLoss <= 2.5) {
     classification = 'book';
-  } else if (isEngineBest && isSacrifice && winPctAfter >= 48 && moveNumber >= 6) {
+  } else if (
+    moveNumber >= 5 &&
+    isSacrifice &&
+    isNearBestForBrilliant &&
+    winPctAfter >= 48 &&
+    notCrushingBefore &&
+    clearlyBetterThanSecond
+  ) {
     classification = 'brilliant';
   } else if (onlyGoodMove) {
     classification = 'great';
@@ -535,13 +552,74 @@ export function classifyMove(params: {
   };
 }
 
-export function isMaterialSacrifice(fenBefore: string, fenAfter: string, moverColor: PieceColor): boolean {
+export interface SacrificeCheckOptions {
+  capturedByMover?: PieceType;
+  nextOpponentCaptured?: PieceType;
+  movedToSquare?: string;
+}
+
+export function isMaterialSacrifice(
+  fenBefore: string,
+  fenAfter: string,
+  moverColor: PieceColor,
+  options?: SacrificeCheckOptions
+): boolean {
   const before = computeMaterialFromFen(fenBefore);
   const after = computeMaterialFromFen(fenAfter);
   const diffBefore = moverColor === 'w' ? before.whiteAdvantage : -before.whiteAdvantage;
   const diffAfter = moverColor === 'w' ? after.whiteAdvantage : -after.whiteAdvantage;
-  // Mover dropped >= 2 points of material on the board (and it's not an immediate equal trade)
-  return diffBefore - diffAfter >= 2;
+
+  // 1. Direct immediate material drop (e.g. sacrificing piece for pawn or empty square)
+  if (diffBefore - diffAfter >= 2) {
+    return true;
+  }
+
+  const capturedByMoverVal = options?.capturedByMover
+    ? PIECE_VALUES[options.capturedByMover]
+    : 0;
+
+  // 2. Indirect sacrifice actually captured by the opponent on the very next half-move
+  if (options?.nextOpponentCaptured) {
+    const nextVal = PIECE_VALUES[options.nextOpponentCaptured];
+    if (nextVal >= 3 && nextVal - capturedByMoverVal >= 2) {
+      return true;
+    }
+  }
+
+  // 3. Static hanging / under-defended high-value piece left en prise (e.g. 17...Be6!! leaving Qb6 to Bc5).
+  //    Skip unrelated already-hanging pieces when the mover is merely escaping check (e.g. 17. Kf1).
+  try {
+    const chessBefore = new Chess(fenBefore);
+    const wasInCheck = chessBefore.inCheck();
+    const chessAfter = new Chess(fenAfter);
+    const oppMoves = chessAfter.moves({ verbose: true });
+    for (const m of oppMoves) {
+      if (!m.captured) continue;
+      const victimVal = PIECE_VALUES[m.captured];
+      if (victimVal < 3) continue; // Ignore pawns
+
+      // When escaping check, only treat it as a sacrifice if the moved piece itself lands en prise
+      if (wasInCheck && (!options?.movedToSquare || m.to !== options.movedToSquare)) {
+        continue;
+      }
+
+      // Skip ordinary equal/favorable exchanges where mover already took a piece of >= value
+      if (capturedByMoverVal >= victimVal) continue;
+
+      const attackerVal = PIECE_VALUES[m.piece];
+      if (attackerVal < victimVal) {
+        return true;
+      }
+
+      if (!chessAfter.isAttacked(m.to, moverColor)) {
+        return true;
+      }
+    }
+  } catch {
+    // Ignore malformed FEN edge cases
+  }
+
+  return false;
 }
 
 export function computeReviewSummary(reviews: Record<number, MoveReviewData>, moves: ParsedMove[]): ReviewSummaryStats {

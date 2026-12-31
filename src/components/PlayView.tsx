@@ -868,7 +868,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
         secondBestEval,
         moveNumber: Math.floor(i / 2) + 1,
         legalMoveCount: countLegalMoves(fenBefore),
-        isSacrifice: isMaterialSacrifice(fenBefore, move.fen, move.color),
+        isSacrifice: isMaterialSacrifice(fenBefore, move.fen, move.color, {
+          capturedByMover: move.captured,
+          nextOpponentCaptured: roomSnapshot.moves[i + 1]?.captured,
+          movedToSquare: move.to,
+        }),
         isCheck: move.isCheck,
         prevOpponentClassification: null,
         prevOpponentWinLoss: 0,
