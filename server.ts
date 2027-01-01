@@ -137,6 +137,66 @@ async function startServer() {
     }
   });
 
+  // Server-side Gemini model listing route using process.env.GEMINI_API_KEY
+  app.get('/api/gemini/models', async (_req: Request, res: Response) => {
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      res.status(401).json({
+        error: {
+          status: 'UNAUTHENTICATED',
+          message: '服务端未配置 GEMINI_API_KEY，请在 Settings > Secrets 中设置后重试',
+        },
+      });
+      return;
+    }
+
+    try {
+      const upstream = await fetch(
+        'https://generativelanguage.googleapis.com/v1beta/models?pageSize=200',
+        {
+          method: 'GET',
+          headers: {
+            'x-goog-api-key': apiKey,
+            'User-Agent': 'aistudio-build',
+            Accept: 'application/json',
+          },
+        }
+      );
+
+      const contentType = upstream.headers.get('content-type') || '';
+      const rawText = await upstream.text();
+
+      if (!upstream.ok) {
+        if (contentType.toLowerCase().includes('json')) {
+          res.status(upstream.status).type('application/json').send(rawText);
+          return;
+        }
+        res.status(upstream.status).json({
+          error: {
+            status: `HTTP_${upstream.status}`,
+            message: rawText.trim().slice(0, 200) || `Gemini 模型列表请求失败 (${upstream.status})`,
+          },
+        });
+        return;
+      }
+
+      if (!contentType.toLowerCase().includes('json')) {
+        res.status(502).json({
+          error: {
+            status: 'INVALID_CONTENT_TYPE',
+            message: `Gemini 返回了非 JSON 响应 (${contentType || 'unknown'})`,
+          },
+        });
+        return;
+      }
+
+      res.type('application/json').send(rawText);
+    } catch (err) {
+      const { status, message } = extractUpstreamError(err);
+      res.status(status).json({ error: { status: `HTTP_${status}`, message } });
+    }
+  });
+
   // Proxy Chess.com recent & archived games (supports ?archive=YYYY/MM pagination)
   app.get('/api/chesscom/games/:username', async (req: Request, res: Response) => {
     const rawUser = String(req.params.username || '').trim().toLowerCase();

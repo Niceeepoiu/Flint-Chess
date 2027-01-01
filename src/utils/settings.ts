@@ -13,7 +13,7 @@ export const DEFAULT_AI_REVIEW_SETTINGS = {
   enabled: false,
   endpoint: 'https://api.openai.com/v1',
   apiKey: '',
-  model: 'gpt-4o-mini',
+  model: '',
 };
 
 export const REVIEW_DEPTH_OPTIONS = [10, 15, 20] as const;
@@ -243,9 +243,9 @@ export function loadUserSettings(): UserSettings {
         apiKey:
           typeof parsed.aiReview?.apiKey === 'string' ? parsed.aiReview.apiKey : '',
         model:
-          typeof parsed.aiReview?.model === 'string' && parsed.aiReview.model.trim()
+          typeof parsed.aiReview?.model === 'string'
             ? parsed.aiReview.model.trim()
-            : DEFAULT_AI_REVIEW_SETTINGS.model,
+            : '',
       },
     };
   } catch {

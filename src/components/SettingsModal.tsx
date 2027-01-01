@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -7,6 +7,7 @@ import {
   Moon,
   Palette,
   PlugZap,
+  RefreshCw,
   RotateCcw,
   Save,
   Sparkles,
@@ -33,7 +34,16 @@ import {
   PIECE_STYLES,
   REVIEW_DEPTH_OPTIONS,
 } from '../utils/settings';
-import { AI_PROVIDER_PRESETS, isGeminiEndpoint, testAiConnection } from '../utils/aiCommentary';
+import {
+  AI_PROVIDER_PRESETS,
+  AiModelFetchError,
+  type AiModelFetchErrorInfo,
+  fetchAvailableAiModels,
+  getCachedAiModels,
+  isGeminiEndpoint,
+  isLocalEndpoint,
+  testAiConnection,
+} from '../utils/aiCommentary';
 import { ChessPieceSvg } from './ChessPieces';
 
 type SettingsCategoryId = 'appearance' | 'engine' | 'ai';
@@ -107,10 +117,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [testingConnection, setTestingConnection] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [fetchedModels, setFetchedModels] = useState<string[]>(
+    () => getCachedAiModels(settings.aiReview.endpoint) ?? []
+  );
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [modelFetchError, setModelFetchError] = useState<AiModelFetchErrorInfo | null>(null);
+  const [staleModelWarning, setStaleModelWarning] = useState<string | null>(null);
+  const modelFetchAbortRef = useRef<AbortController | null>(null);
 
   // Snapshot settings cleanly whenever modal opens so edits stay isolated in draft
   useEffect(() => {
     if (open) {
+      modelFetchAbortRef.current?.abort();
+      modelFetchAbortRef.current = null;
       const snap = cloneSettings(settings);
       setDraftSettings(snap);
       setBaselineSettings(cloneSettings(settings));
@@ -120,10 +139,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setConfirmResetOpen(false);
       setTestingConnection(false);
       setTestResult(null);
+      setFetchingModels(false);
+      setModelFetchError(null);
+      setStaleModelWarning(null);
+      setFetchedModels(getCachedAiModels(snap.aiReview.endpoint) ?? []);
+    } else {
+      modelFetchAbortRef.current?.abort();
+      modelFetchAbortRef.current = null;
     }
     // Intentionally snapshot only when modal opens (not on every unrelated parent render)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  useEffect(() => {
+    return () => {
+      modelFetchAbortRef.current?.abort();
+      modelFetchAbortRef.current = null;
+    };
+  }, []);
 
   const isDirty = useMemo(
     () => !areSettingsEqual(draftSettings, draftSound, baselineSettings, baselineSound),
@@ -175,13 +208,82 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         ...patch,
       },
     }));
+    if ('endpoint' in patch) {
+      modelFetchAbortRef.current?.abort();
+      modelFetchAbortRef.current = null;
+      setFetchingModels(false);
+      setModelFetchError(null);
+      setStaleModelWarning(null);
+      setFetchedModels(getCachedAiModels(patch.endpoint ?? '') ?? []);
+    } else if ('apiKey' in patch) {
+      setModelFetchError(null);
+    }
+    if ('model' in patch) {
+      setStaleModelWarning(null);
+    }
     if ('endpoint' in patch || 'apiKey' in patch || 'model' in patch) {
       setTestResult(null);
     }
   };
 
+  const handleRefreshModels = async () => {
+    if (fetchingModels) return;
+    modelFetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    modelFetchAbortRef.current = controller;
+
+    setFetchingModels(true);
+    setModelFetchError(null);
+    setStaleModelWarning(null);
+    setTestResult(null);
+
+    try {
+      const models = await fetchAvailableAiModels(
+        {
+          endpoint: draftSettings.aiReview.endpoint,
+          apiKey: draftSettings.aiReview.apiKey,
+        },
+        { forceRefresh: true, signal: controller.signal }
+      );
+      if (modelFetchAbortRef.current !== controller) return;
+
+      setFetchedModels(models);
+      const currentModel = draftSettings.aiReview.model.trim();
+      if (currentModel && !models.includes(currentModel)) {
+        setDraftSettings((prev) => ({
+          ...prev,
+          aiReview: {
+            ...prev.aiReview,
+            model: '',
+          },
+        }));
+        setStaleModelWarning(`已选模型「${currentModel}」不在当前可用列表中，请重新选择。`);
+      }
+    } catch (err) {
+      if (modelFetchAbortRef.current !== controller) return;
+      setFetchedModels([]);
+      if (err instanceof AiModelFetchError) {
+        setModelFetchError(err.info);
+      } else {
+        setModelFetchError({
+          detail: err instanceof Error ? err.message : '获取模型列表失败',
+          hint: '请检查接口地址、API Key 与网络状态后重试。',
+        });
+      }
+    } finally {
+      if (modelFetchAbortRef.current === controller) {
+        modelFetchAbortRef.current = null;
+        setFetchingModels(false);
+      }
+    }
+  };
+
   const handleTestConnection = async () => {
     if (testingConnection) return;
+    if (!draftSettings.aiReview.model.trim()) {
+      setTestResult({ ok: false, message: '请先刷新并选择可用模型' });
+      return;
+    }
     setTestingConnection(true);
     setTestResult(null);
     try {
@@ -214,15 +316,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleUndo = () => {
-    setDraftSettings(cloneSettings(baselineSettings));
+    modelFetchAbortRef.current?.abort();
+    modelFetchAbortRef.current = null;
+    const restored = cloneSettings(baselineSettings);
+    setDraftSettings(restored);
     setDraftSound(baselineSound);
+    setFetchingModels(false);
+    setModelFetchError(null);
+    setStaleModelWarning(null);
+    setTestResult(null);
+    setFetchedModels(getCachedAiModels(restored.aiReview.endpoint) ?? []);
   };
 
   const handleConfirmReset = () => {
+    modelFetchAbortRef.current?.abort();
+    modelFetchAbortRef.current = null;
     const defaults = cloneSettings(DEFAULT_SETTINGS);
     setDraftSettings(defaults);
     setDraftSound(true);
     setConfirmResetOpen(false);
+    setFetchingModels(false);
+    setModelFetchError(null);
+    setStaleModelWarning(null);
+    setTestResult(null);
+    setFetchedModels(getCachedAiModels(defaults.aiReview.endpoint) ?? []);
   };
 
   const renderToggle = (
@@ -680,12 +797,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             key={preset.id}
                             type="button"
                             data-testid={`ai-preset-${preset.id}`}
-                            onClick={() =>
+                            onClick={() => {
+                              const cached = getCachedAiModels(preset.endpoint) ?? [];
+                              const currentModel = draftSettings.aiReview.model.trim();
+                              const nextModel =
+                                currentModel && cached.includes(currentModel) ? currentModel : '';
                               updateDraftAi({
                                 endpoint: preset.endpoint,
-                                model: preset.model,
-                              })
-                            }
+                                model: nextModel,
+                              });
+                            }}
                             className={`px-3 py-1.5 rounded-md border text-xs font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                               isSelected
                                 ? 'border-[var(--accent-green)]/40 bg-[var(--accent-green)]/8 text-[var(--text-primary)]'
@@ -700,97 +821,184 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
 
                   {/* Form Inputs */}
-                  <div className="space-y-3 pt-1">
-                    <div className="space-y-1">
-                      <label
-                        htmlFor="ai-review-endpoint"
-                        className="block text-xs font-medium text-[var(--text-secondary)]"
-                      >
-                        接口地址
-                      </label>
-                      <input
-                        id="ai-review-endpoint"
-                        data-testid="settings-ai-endpoint-input"
-                        type="url"
-                        value={draftSettings.aiReview.endpoint}
-                        onChange={(e) => updateDraftAi({ endpoint: e.target.value })}
-                        placeholder="https://generativelanguage.googleapis.com/v1beta"
-                        className="lan-input w-full text-xs"
-                      />
-                    </div>
+                  {(() => {
+                    const isGemini = isGeminiEndpoint(draftSettings.aiReview.endpoint);
+                    const isLocal = isLocalEndpoint(draftSettings.aiReview.endpoint);
+                    const missingKey =
+                      !isGemini && !isLocal && !draftSettings.aiReview.apiKey.trim();
+                    const selectDisabled =
+                      fetchingModels || missingKey || !!modelFetchError || fetchedModels.length === 0;
+                    const placeholderText = fetchingModels
+                      ? '正在获取模型列表…'
+                      : missingKey
+                        ? '请先填写 API Key'
+                        : modelFetchError
+                          ? '获取模型失败，请查看下方提示'
+                          : fetchedModels.length === 0
+                            ? '点击右侧「刷新模型」获取列表'
+                            : '请选择可用模型';
+                    const selectValue =
+                      !selectDisabled && fetchedModels.includes(draftSettings.aiReview.model)
+                        ? draftSettings.aiReview.model
+                        : '';
 
-                    <div className="space-y-1">
-                      <label
-                        htmlFor="ai-review-apikey"
-                        className="block text-xs font-medium text-[var(--text-secondary)]"
-                      >
-                        API 密钥
-                      </label>
-                      <input
-                        id="ai-review-apikey"
-                        data-testid="settings-ai-key-input"
-                        type="password"
-                        autoComplete="off"
-                        value={draftSettings.aiReview.apiKey}
-                        onChange={(e) => updateDraftAi({ apiKey: e.target.value })}
-                        placeholder={
-                          isGeminiEndpoint(draftSettings.aiReview.endpoint)
-                            ? '已由服务端自动提供，可留空'
-                            : '输入 API 密钥，本地 Ollama 可留空'
-                        }
-                        className="lan-input w-full text-xs"
-                      />
-                    </div>
+                    return (
+                      <div className="space-y-3 pt-1">
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="ai-review-endpoint"
+                            className="block text-xs font-medium text-[var(--text-secondary)]"
+                          >
+                            接口地址
+                          </label>
+                          <input
+                            id="ai-review-endpoint"
+                            data-testid="settings-ai-endpoint-input"
+                            type="url"
+                            value={draftSettings.aiReview.endpoint}
+                            onChange={(e) => updateDraftAi({ endpoint: e.target.value })}
+                            placeholder="https://api.openai.com/v1"
+                            className="lan-input w-full text-xs"
+                          />
+                        </div>
 
-                    <div className="space-y-1">
-                      <label
-                        htmlFor="ai-review-model"
-                        className="block text-xs font-medium text-[var(--text-secondary)]"
-                      >
-                        模型名称
-                      </label>
-                      <input
-                        id="ai-review-model"
-                        data-testid="settings-ai-model-input"
-                        type="text"
-                        value={draftSettings.aiReview.model}
-                        onChange={(e) => updateDraftAi({ model: e.target.value })}
-                        placeholder="gemini-2.5-flash"
-                        className="lan-input w-full text-xs"
-                      />
-                    </div>
+                        <div className="space-y-1">
+                          <label
+                            htmlFor="ai-review-apikey"
+                            className="block text-xs font-medium text-[var(--text-secondary)]"
+                          >
+                            API 密钥
+                          </label>
+                          <input
+                            id="ai-review-apikey"
+                            data-testid="settings-ai-key-input"
+                            type="password"
+                            autoComplete="off"
+                            value={draftSettings.aiReview.apiKey}
+                            onChange={(e) => updateDraftAi({ apiKey: e.target.value })}
+                            placeholder={
+                              isGemini
+                                ? '已由服务端自动提供，可留空'
+                                : '输入 API 密钥，本地 Ollama 可留空'
+                            }
+                            className="lan-input w-full text-xs"
+                          />
+                        </div>
 
-                    {/* Test Connection Action */}
-                    <div className="flex flex-wrap items-center gap-3 pt-1">
-                      <button
-                        type="button"
-                        data-testid="settings-ai-test-btn"
-                        disabled={testingConnection}
-                        onClick={handleTestConnection}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] disabled:opacity-55 disabled:cursor-not-allowed text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer whitespace-nowrap"
-                      >
-                        {testingConnection ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--text-muted)]" aria-hidden="true" />
-                        ) : (
-                          <PlugZap className="w-3.5 h-3.5 text-[var(--accent-green)]" aria-hidden="true" />
-                        )}
-                        {testingConnection ? '测试中...' : '测试连接'}
-                      </button>
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="ai-review-model"
+                            className="block text-xs font-medium text-[var(--text-secondary)]"
+                          >
+                            模型名称
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <select
+                              id="ai-review-model"
+                              data-testid="settings-ai-model-select"
+                              disabled={selectDisabled}
+                              value={selectValue}
+                              onChange={(e) => updateDraftAi({ model: e.target.value })}
+                              className="lan-input flex-1 min-w-0 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
+                            >
+                              {selectDisabled ? (
+                                <option value="">{placeholderText}</option>
+                              ) : (
+                                <>
+                                  <option value="">{placeholderText}</option>
+                                  {fetchedModels.map((modelId) => (
+                                    <option key={modelId} value={modelId}>
+                                      {modelId}
+                                    </option>
+                                  ))}
+                                </>
+                              )}
+                            </select>
+                            <button
+                              type="button"
+                              data-testid="settings-ai-refresh-models-btn"
+                              disabled={fetchingModels}
+                              onClick={handleRefreshModels}
+                              className="inline-flex items-center justify-center gap-1.5 h-[34px] px-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] disabled:opacity-55 disabled:cursor-not-allowed text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 ${
+                                  fetchingModels ? 'animate-spin text-[var(--text-muted)]' : 'text-[var(--accent-green)]'
+                                }`}
+                                aria-hidden="true"
+                              />
+                              {fetchingModels ? '获取中...' : '刷新模型'}
+                            </button>
+                          </div>
 
-                      {testResult && (
-                        <span
-                          data-testid="settings-ai-test-result"
-                          className={`text-xs leading-snug break-all ${
-                            testResult.ok
-                              ? 'text-[var(--accent-green)] font-medium'
-                              : 'text-[#a64440] dark:text-[#e08a85]'
-                          }`}
-                        >
-                          {testResult.message}
-                        </span>
-                      )}
-                    </div>
-                  </div>
+                          {modelFetchError && (
+                            <div
+                              role="alert"
+                              data-testid="settings-ai-model-error"
+                              className="rounded-md border border-[#b84a45]/30 dark:border-[#e08a85]/30 bg-[#b84a45]/8 dark:bg-[#a64440]/16 px-3 py-2 text-[11.5px] leading-relaxed space-y-0.5"
+                            >
+                              <div className="text-[#9e3c37] dark:text-[#e8a39e] font-medium break-words">
+                                报错信息：{modelFetchError.detail}
+                              </div>
+                              <div className="text-[var(--text-secondary)] break-words">
+                                解决方法：{modelFetchError.hint}
+                              </div>
+                            </div>
+                          )}
+
+                          {!modelFetchError && staleModelWarning && (
+                            <div
+                              role="alert"
+                              data-testid="settings-ai-model-stale-warning"
+                              className="rounded-md border border-[#b57c3a]/35 dark:border-[#c89652]/35 bg-[#b57c3a]/10 dark:bg-[#c89652]/14 px-3 py-1.5 text-[11.5px] leading-relaxed text-[#8d5d24] dark:text-[#e0ba7d]"
+                            >
+                              {staleModelWarning}
+                            </div>
+                          )}
+
+                          {!modelFetchError && !staleModelWarning && fetchedModels.length > 0 && (
+                            <p
+                              data-testid="settings-ai-model-count"
+                              className="text-[11px] text-[var(--text-muted)]"
+                            >
+                              已获取 {fetchedModels.length} 个可用模型
+                            </p>
+                          )}
+                        </div>
+
+                        {/* Test Connection Action */}
+                        <div className="flex flex-wrap items-center gap-3 pt-1">
+                          <button
+                            type="button"
+                            data-testid="settings-ai-test-btn"
+                            disabled={testingConnection}
+                            onClick={handleTestConnection}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] disabled:opacity-55 disabled:cursor-not-allowed text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer whitespace-nowrap"
+                          >
+                            {testingConnection ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--text-muted)]" aria-hidden="true" />
+                            ) : (
+                              <PlugZap className="w-3.5 h-3.5 text-[var(--accent-green)]" aria-hidden="true" />
+                            )}
+                            {testingConnection ? '测试中...' : '测试连接'}
+                          </button>
+
+                          {testResult && (
+                            <span
+                              data-testid="settings-ai-test-result"
+                              className={`text-xs leading-snug break-words ${
+                                testResult.ok
+                                  ? 'text-[var(--accent-green)] font-medium'
+                                  : 'text-[#a64440] dark:text-[#e08a85]'
+                              }`}
+                            >
+                              {testResult.message}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </section>
 
                 {/* Privacy & Network Notice */}

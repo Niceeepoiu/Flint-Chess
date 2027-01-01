@@ -36,10 +36,25 @@ import {
 } from './chessLogic';
 import {
   AI_PROVIDER_PRESETS,
+  AiModelFetchError,
+  classifyHttpModelFetchError,
+  clearAiModelsCache,
+  fetchAvailableAiModels,
+  formatHttpErrorMessage,
+  getCachedAiModels,
   isGeminiEndpoint,
+  isHtmlPayload,
   isLocalEndpoint,
   normalizeChatCompletionsUrl,
   normalizeGeminiGenerateContentUrl,
+  normalizeModelCacheKey,
+  normalizeModelsUrl,
+  parseGeminiModelsResponse,
+  parseJsonResponse,
+  parseOpenAiModelsResponse,
+  summarizeHtmlError,
+  testAiConnection,
+  validateAiBaseUrl,
 } from './aiCommentary';
 import { LICHESS_SOUND_URLS, SOUND_COOLDOWN_MS, SOUND_LEVELS, resolveMoveSoundType } from './sound';
 import {
@@ -1268,7 +1283,10 @@ test('exposes AI provider presets, routes Gemini natively, and detects local Oll
   const geminiPreset = AI_PROVIDER_PRESETS.find((p) => p.id === 'gemini');
   assert.ok(geminiPreset);
   assert.equal(geminiPreset.endpoint, 'https://generativelanguage.googleapis.com/v1beta');
-  assert.equal(geminiPreset.model, 'gemini-2.5-flash');
+  assert.equal('model' in geminiPreset, false);
+  for (const preset of AI_PROVIDER_PRESETS) {
+    assert.equal('model' in preset, false, `Preset ${preset.id} must not hardcode a model`);
+  }
 
   assert.equal(isGeminiEndpoint('https://generativelanguage.googleapis.com/v1beta'), true);
   assert.equal(isGeminiEndpoint('https://generativelanguage.googleapis.com/v1beta/openai'), true);
@@ -1338,6 +1356,236 @@ test('validates and normalizes OpenAI-compatible AI review endpoint URLs safely'
   assert.throws(() => normalizeChatCompletionsUrl(''), /填写 API/);
   assert.throws(() => normalizeChatCompletionsUrl('javascript:alert(1)'), /http/);
   assert.throws(() => normalizeChatCompletionsUrl('not-a-url'), /格式无效/);
+  assert.throws(() => normalizeChatCompletionsUrl('/api/chat'), /http:\/\/ 或 https:\/\//);
+  assert.throws(() => normalizeChatCompletionsUrl('api.openai.com/v1'), /http:\/\/ 或 https:\/\//);
+  assert.throws(() => normalizeChatCompletionsUrl('//api.openai.com/v1'), /http:\/\/ 或 https:\/\//);
+});
+
+test('strictly validates AI baseUrl and safely summarizes HTML/non-JSON responses without dumping HTML', async () => {
+  // Scheme-less Gemini URL must NOT silently bypass validation
+  assert.equal(isGeminiEndpoint('generativelanguage.googleapis.com/v1beta'), false);
+  assert.equal(isGeminiEndpoint('  https://generativelanguage.googleapis.com/v1beta/  '), true);
+  assert.equal(validateAiBaseUrl('  https://api.deepseek.com/v1/  ').hostname, 'api.deepseek.com');
+  assert.throws(() => validateAiBaseUrl('   '), /填写 API/);
+  assert.throws(() => validateAiBaseUrl('/v1/chat/completions'), /http:\/\/ 或 https:\/\//);
+
+  // testAiConnection rejects relative path before any fetch()
+  await assert.rejects(
+    () =>
+      testAiConnection({
+        enabled: true,
+        endpoint: '/v1',
+        apiKey: 'sk-test',
+        model: 'gpt-4o-mini',
+      }),
+    /http:\/\/ 或 https:\/\//
+  );
+
+  // HTML detection & tag-stripped summary capped at 120 chars
+  const netlify404Html = `<!DOCTYPE html><html><head><title>Page Not Found - Netlify</title><style>body{color:#000}</style><script>alert(1)</script></head><body><h1>404</h1><p>Looks like you followed a broken link &amp; entered a URL that does not exist.</p></body></html>`;
+  assert.equal(isHtmlPayload('text/html; charset=utf-8', netlify404Html), true);
+  assert.equal(isHtmlPayload('text/plain', '  <!doctype html><html><body>404</body></html>'), true);
+  assert.equal(isHtmlPayload('application/json', '{"ok":true}'), false);
+
+  const summary = summarizeHtmlError(netlify404Html, 120);
+  assert.equal(summary, 'Page Not Found - Netlify');
+  assert.ok(!summary.includes('<') && !summary.includes('>'));
+
+  const longHtml = `<!DOCTYPE html><html><body>${'Very long error detail '.repeat(20)}</body></html>`;
+  const longSummary = summarizeHtmlError(longHtml, 120);
+  assert.ok(longSummary.length <= 120);
+  assert.ok(!longSummary.includes('<') && !longSummary.includes('<!DOCTYPE'));
+
+  const proxy404Msg = formatHttpErrorMessage(
+    404,
+    'text/html; charset=utf-8',
+    netlify404Html,
+    '失败',
+    { isServerProxy: true }
+  );
+  assert.ok(proxy404Msg.includes('HTTP 404'));
+  assert.ok(proxy404Msg.includes('/api/gemini'));
+  assert.ok(!proxy404Msg.includes('<!DOCTYPE') && !proxy404Msg.includes('<html'));
+
+  const api404Msg = formatHttpErrorMessage(404, 'text/html', netlify404Html, '失败');
+  assert.ok(api404Msg.includes('HTTP 404'));
+  assert.ok(api404Msg.includes('Page Not Found - Netlify'));
+  assert.ok(!api404Msg.includes('<!DOCTYPE') && !api404Msg.includes('<title>'));
+
+  const jsonErrMsg = formatHttpErrorMessage(
+    401,
+    'application/json',
+    JSON.stringify({ error: { status: 'UNAUTHENTICATED', message: 'Invalid API key' } }),
+    '失败'
+  );
+  assert.equal(jsonErrMsg, 'HTTP 401：UNAUTHENTICATED: Invalid API key');
+
+  // parseJsonResponse rejects 200 OK HTML SPA fallback and non-JSON payloads
+  await assert.rejects(
+    () =>
+      parseJsonResponse(
+        new Response(netlify404Html, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        })
+      ),
+    (err: unknown) =>
+      err instanceof Error &&
+      err.message.includes('HTTP 200') &&
+      err.message.includes('HTML') &&
+      !err.message.includes('<!DOCTYPE')
+  );
+
+  await assert.rejects(
+    () =>
+      parseJsonResponse(
+        new Response('plain text', {
+          status: 200,
+          headers: { 'content-type': 'text/plain' },
+        })
+      ),
+    /不是 JSON/
+  );
+
+  const valid = await parseJsonResponse<{ text: string }>(
+    new Response(JSON.stringify({ text: '连接正常' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+    })
+  );
+  assert.equal(valid.text, '连接正常');
+});
+
+test('fetches, filters, caches, and classifies errors for dynamic AI model lists', async () => {
+  clearAiModelsCache();
+
+  assert.equal(
+    normalizeModelsUrl('https://api.openai.com/v1/'),
+    'https://api.openai.com/v1/models'
+  );
+  assert.equal(
+    normalizeModelsUrl('https://api.openai.com/v1/chat/completions'),
+    'https://api.openai.com/v1/models'
+  );
+  assert.equal(
+    normalizeModelCacheKey('https://API.OpenAI.com/v1/'),
+    normalizeModelCacheKey('https://api.openai.com/v1/chat/completions')
+  );
+  assert.throws(() => normalizeModelsUrl('/v1'), /http:\/\/ 或 https:\/\//);
+
+  // Gemini parser: only generateContent text models, stripped, deduplicated, sorted
+  const geminiModels = parseGeminiModelsResponse({
+    models: [
+      { name: 'models/gemini-2.5-pro', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent', 'countTokens'] },
+      { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
+      { name: 'models/gemini-embedding-001', supportedGenerationMethods: ['generateContent', 'embedContent'] },
+      { name: 'models/imagen-3.0-generate-002', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/gemini-2.5-flash-preview-tts', supportedGenerationMethods: ['generateContent'] },
+    ],
+  });
+  assert.deepEqual(geminiModels, ['gemini-2.5-flash', 'gemini-2.5-pro']);
+
+  // OpenAI-compatible parser: data[].id deduplicated and sorted
+  const openAiModels = parseOpenAiModelsResponse({
+    data: [{ id: 'gpt-z' }, { id: ' gpt-a ' }, { id: 'gpt-a' }, { id: '' }, {}],
+  });
+  assert.deepEqual(openAiModels, ['gpt-a', 'gpt-z']);
+
+  // Error classifier rules
+  const e401 = classifyHttpModelFetchError(401, 'application/json', '{"error":{"message":"Bad key"}}');
+  assert.ok(e401.detail.includes('401') && e401.detail.includes('Bad key'));
+  assert.ok(e401.hint.includes('API Key'));
+
+  const e404Html = classifyHttpModelFetchError(
+    404,
+    'text/html',
+    '<!DOCTYPE html><html><head><title>404 Not Found</title></head><body>missing</body></html>'
+  );
+  assert.ok(e404Html.detail.includes('HTTP 404') && !e404Html.detail.includes('<!DOCTYPE'));
+  assert.ok(e404Html.hint.includes('/v1'));
+
+  const e429 = classifyHttpModelFetchError(
+    429,
+    'application/json',
+    JSON.stringify({ error: { message: 'Quota exceeded' } })
+  );
+  assert.ok(e429.detail.includes('Quota exceeded'));
+  assert.ok(e429.hint.includes('额度'));
+
+  // Missing URL / relative URL / missing key rejected before fetch
+  await assert.rejects(
+    () => fetchAvailableAiModels({ endpoint: '/api/v1', apiKey: 'sk-1' }),
+    (err: unknown) => err instanceof AiModelFetchError && err.info.detail.includes('http:// 或 https://')
+  );
+  await assert.rejects(
+    () => fetchAvailableAiModels({ endpoint: 'https://api.openai.com/v1', apiKey: '   ' }),
+    (err: unknown) => err instanceof AiModelFetchError && err.info.detail.includes('API Key')
+  );
+
+  // Mock fetch to verify caching, empty-list error, and CORS error classification
+  const originalFetch = globalThis.fetch;
+  let callCount = 0;
+  try {
+    globalThis.fetch = async () => {
+      callCount += 1;
+      return new Response(JSON.stringify({ data: [{ id: 'model-b' }, { id: 'model-a' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    const first = await fetchAvailableAiModels({
+      endpoint: 'https://mock.example.com/v1',
+      apiKey: 'sk-test',
+    });
+    assert.deepEqual(first, ['model-a', 'model-b']);
+    assert.equal(callCount, 1);
+    assert.deepEqual(getCachedAiModels('https://mock.example.com/v1/'), ['model-a', 'model-b']);
+
+    // Second call uses baseUrl cache without re-fetching
+    const cached = await fetchAvailableAiModels({
+      endpoint: 'https://mock.example.com/v1/',
+      apiKey: 'sk-test',
+    });
+    assert.deepEqual(cached, ['model-a', 'model-b']);
+    assert.equal(callCount, 1);
+
+    // Empty usable list throws descriptive error
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    await assert.rejects(
+      () =>
+        fetchAvailableAiModels(
+          { endpoint: 'https://mock.example.com/v1', apiKey: 'sk-test' },
+          { forceRefresh: true }
+        ),
+      (err: unknown) => err instanceof AiModelFetchError && err.info.detail.includes('未找到')
+    );
+
+    // Network/CORS TypeError throws readable CORS guidance
+    globalThis.fetch = async () => {
+      throw new TypeError('Failed to fetch');
+    };
+    await assert.rejects(
+      () =>
+        fetchAvailableAiModels(
+          { endpoint: 'https://mock.example.com/v1', apiKey: 'sk-test' },
+          { forceRefresh: true }
+        ),
+      (err: unknown) =>
+        err instanceof AiModelFetchError &&
+        err.info.detail.includes('CORS') &&
+        err.info.hint.includes('CORS')
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearAiModelsCache();
+  }
 });
 
 
