@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
-  ChevronDown,
   Cpu,
   Eye,
   EyeOff,
@@ -48,6 +47,7 @@ import {
   testAiConnection,
 } from '../utils/aiCommentary';
 import { ChessPieceSvg } from './ChessPieces';
+import { SettingsModelListbox } from './SettingsModelListbox';
 
 type SettingsCategoryId = 'appearance' | 'engine' | 'ai';
 
@@ -128,6 +128,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [staleModelWarning, setStaleModelWarning] = useState<string | null>(null);
   const [showApiKey, setShowApiKey] = useState(false);
   const modelFetchAbortRef = useRef<AbortController | null>(null);
+  const modalContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Snapshot settings cleanly whenever modal opens so edits stay isolated in draft
   useEffect(() => {
@@ -375,6 +376,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
+      ref={modalContainerRef}
       role="dialog"
       aria-modal="true"
       aria-label="系统设置"
@@ -912,30 +914,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             模型名称
                           </label>
                           <div className="flex items-center gap-2">
-                            <div className={`settings-select-wrap ${selectDisabled ? 'is-disabled' : ''}`}>
-                              <select
-                                id="ai-review-model"
-                                data-testid="settings-ai-model-select"
-                                disabled={selectDisabled}
-                                value={selectValue}
-                                onChange={(e) => updateDraftAi({ model: e.target.value })}
-                                className="settings-select"
-                              >
-                                {selectDisabled ? (
-                                  <option value="">{placeholderText}</option>
-                                ) : (
-                                  <>
-                                    <option value="">{placeholderText}</option>
-                                    {fetchedModels.map((modelId) => (
-                                      <option key={modelId} value={modelId}>
-                                        {modelId}
-                                      </option>
-                                    ))}
-                                  </>
-                                )}
-                              </select>
-                              <ChevronDown className="settings-select-chevron" aria-hidden="true" />
-                            </div>
+                            <SettingsModelListbox
+                              id="ai-review-model"
+                              testId="settings-ai-model-select"
+                              options={fetchedModels}
+                              value={selectValue}
+                              placeholder={placeholderText}
+                              disabled={selectDisabled}
+                              onChange={(nextModel) => updateDraftAi({ model: nextModel })}
+                              portalContainerRef={modalContainerRef}
+                            />
                             <button
                               type="button"
                               data-testid="settings-ai-refresh-models-btn"
