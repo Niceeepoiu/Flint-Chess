@@ -197,6 +197,331 @@ async function startServer() {
     }
   });
 
+  const NON_TEXT_GEMINI_MODEL_RE =
+    /(^|[-_/])(embedding|text-embedding|aqa|imagen|veo|tts|native-audio)([-_/]|$)/i;
+
+  function isBlockedPrivateHost(hostname: string): boolean {
+    const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return true;
+    if (
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal')
+    ) {
+      return true;
+    }
+    const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4Match) {
+      const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+      if (
+        a === 0 ||
+        a === 10 ||
+        a === 127 ||
+        (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168)
+      ) {
+        return true;
+      }
+    }
+    if (
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('fe80:') ||
+      host.startsWith('::ffff:127.') ||
+      host.startsWith('::ffff:10.') ||
+      host.startsWith('::ffff:169.254.') ||
+      host.startsWith('::ffff:192.168.')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function validateProxyBaseUrl(rawUrl: unknown): URL {
+    if (typeof rawUrl !== 'string') {
+      throw new Error('请先填写完整的 API 接口地址（必须以 http:// 或 https:// 开头）');
+    }
+    const trimmed = rawUrl.trim();
+    if (!trimmed || !/^https?:\/\//i.test(trimmed)) {
+      throw new Error('API 接口地址格式无效，必须以 http:// 或 https:// 开头');
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new Error('API 接口地址格式无效，必须以 http:// 或 https:// 开头');
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('仅支持 http:// 或 https:// 协议的接口地址');
+    }
+    if (isBlockedPrivateHost(parsed.hostname)) {
+      throw new Error('代理出于安全限制不允许访问本地或内网地址');
+    }
+    return parsed;
+  }
+
+  function summarizeUpstreamText(raw: string, maxLen = 120): string {
+    const clean = raw
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!clean) return '';
+    return clean.length <= maxLen ? clean : `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+  }
+
+  function buildGeminiBasePath(url: URL): string {
+    const cleaned = url.pathname
+      .replace(/\/+$/, '')
+      .replace(/\/openai\/chat\/completions$/i, '')
+      .replace(/\/chat\/completions$/i, '')
+      .replace(/\/openai$/i, '')
+      .replace(/\/models(?:\/[^/]+:generateContent)?$/i, '');
+    return cleaned || '/v1beta';
+  }
+
+  // Same-origin AI model listing proxy (matches Cloudflare Worker /api/ai/models contract)
+  app.post('/api/ai/models', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as { baseUrl?: unknown; apiKey?: unknown };
+    let baseUrl: URL;
+    try {
+      baseUrl = validateProxyBaseUrl(body.baseUrl);
+    } catch (err) {
+      res.status(400).json({
+        error: { status: 'INVALID_URL', message: err instanceof Error ? err.message : '接口地址无效' },
+      });
+      return;
+    }
+
+    const gemini = baseUrl.hostname.toLowerCase().includes('generativelanguage.googleapis.com');
+    const suppliedKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    const apiKey = suppliedKey || (gemini ? (process.env.GEMINI_API_KEY || '').trim() : '');
+    if (!apiKey) {
+      res.status(401).json({
+        error: { status: 'UNAUTHENTICATED', message: '缺少 API 密钥，请先填写 API Key' },
+      });
+      return;
+    }
+
+    const targetUrl = new URL(baseUrl.toString());
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (gemini) {
+      targetUrl.pathname = `${buildGeminiBasePath(baseUrl)}/models`;
+      targetUrl.search = 'pageSize=200';
+      headers['x-goog-api-key'] = apiKey;
+      headers['User-Agent'] = 'aistudio-build';
+    } else {
+      const cleanPath = baseUrl.pathname.replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+      targetUrl.pathname = cleanPath.endsWith('/models') ? cleanPath : `${cleanPath}/models`;
+      targetUrl.search = '';
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+
+    try {
+      const upstream = await fetch(targetUrl.toString(), { method: 'GET', headers });
+      const contentType = upstream.headers.get('content-type') || '';
+      const rawText = await upstream.text();
+      if (!upstream.ok) {
+        if (contentType.toLowerCase().includes('json')) {
+          res.status(upstream.status).type('application/json').send(rawText);
+          return;
+        }
+        res.status(upstream.status).json({
+          error: {
+            status: `HTTP_${upstream.status}`,
+            message: summarizeUpstreamText(rawText, 120) || `上游请求失败 (${upstream.status})`,
+          },
+        });
+        return;
+      }
+      if (!contentType.toLowerCase().includes('json')) {
+        res.status(502).json({
+          error: {
+            status: 'INVALID_CONTENT_TYPE',
+            message: `上游返回了非 JSON 内容（${summarizeUpstreamText(rawText, 120) || contentType || '未知'}）`,
+          },
+        });
+        return;
+      }
+      const parsed = JSON.parse(rawText) as { models?: Array<{ name?: string; supportedGenerationMethods?: string[] }> };
+      if (gemini) {
+        const ids = new Set<string>();
+        for (const item of Array.isArray(parsed.models) ? parsed.models : []) {
+          if (!Array.isArray(item?.supportedGenerationMethods) || !item.supportedGenerationMethods.includes('generateContent')) {
+            continue;
+          }
+          const id = typeof item?.name === 'string' ? item.name.trim().replace(/^models\//, '') : '';
+          if (!id || NON_TEXT_GEMINI_MODEL_RE.test(id)) continue;
+          ids.add(id);
+        }
+        res.json({
+          models: Array.from(ids)
+            .sort((a, b) => a.localeCompare(b))
+            .map((id) => ({ name: `models/${id}`, supportedGenerationMethods: ['generateContent'] })),
+        });
+        return;
+      }
+      res.json(parsed);
+    } catch (err) {
+      res.status(502).json({
+        error: {
+          status: 'UPSTREAM_ERROR',
+          message: err instanceof Error ? err.message : '代理连接上游接口失败',
+        },
+      });
+    }
+  });
+
+  // Same-origin AI chat/commentary proxy (matches Cloudflare Worker /api/ai/chat contract)
+  app.post('/api/ai/chat', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as {
+      baseUrl?: unknown;
+      apiKey?: unknown;
+      model?: unknown;
+      system?: unknown;
+      user?: unknown;
+      temperature?: unknown;
+      maxTokens?: unknown;
+    };
+    let baseUrl: URL;
+    try {
+      baseUrl = validateProxyBaseUrl(body.baseUrl);
+    } catch (err) {
+      res.status(400).json({
+        error: { status: 'INVALID_URL', message: err instanceof Error ? err.message : '接口地址无效' },
+      });
+      return;
+    }
+
+    const rawModel = typeof body.model === 'string' ? body.model.trim().replace(/^models\//, '') : '';
+    if (!rawModel || !/^[a-zA-Z0-9._:/-]{1,120}$/.test(rawModel)) {
+      res.status(400).json({ error: { status: 'BAD_REQUEST', message: '请先拉取并选择有效的模型名称' } });
+      return;
+    }
+
+    const userText = typeof body.user === 'string' ? body.user.trim() : '';
+    const systemText = typeof body.system === 'string' ? body.system.trim() : '';
+    if (!userText || userText.length > 8000 || systemText.length > 4000) {
+      res.status(400).json({ error: { status: 'BAD_REQUEST', message: '请求内容无效或超出长度限制' } });
+      return;
+    }
+
+    const gemini = baseUrl.hostname.toLowerCase().includes('generativelanguage.googleapis.com');
+    const suppliedKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    const apiKey = suppliedKey || (gemini ? (process.env.GEMINI_API_KEY || '').trim() : '');
+    if (!apiKey) {
+      res.status(401).json({
+        error: { status: 'UNAUTHENTICATED', message: '缺少 API 密钥，请先填写 API Key' },
+      });
+      return;
+    }
+
+    const temperature =
+      typeof body.temperature === 'number' && Number.isFinite(body.temperature)
+        ? Math.min(2, Math.max(0, body.temperature))
+        : 0.65;
+    const maxTokens =
+      typeof body.maxTokens === 'number' && Number.isFinite(body.maxTokens)
+        ? Math.min(2048, Math.max(16, Math.round(body.maxTokens)))
+        : 280;
+
+    const targetUrl = new URL(baseUrl.toString());
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    let upstreamBody: string;
+
+    if (gemini) {
+      targetUrl.pathname = `${buildGeminiBasePath(baseUrl)}/models/${encodeURIComponent(rawModel)}:generateContent`;
+      targetUrl.search = '';
+      headers['x-goog-api-key'] = apiKey;
+      headers['User-Agent'] = 'aistudio-build';
+      upstreamBody = JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: userText }] }],
+        ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
+        generationConfig: { temperature, maxOutputTokens: maxTokens },
+      });
+    } else {
+      const cleanPath = baseUrl.pathname.replace(/\/+$/, '');
+      targetUrl.pathname = cleanPath.endsWith('/chat/completions')
+        ? cleanPath
+        : `${cleanPath}/chat/completions`;
+      targetUrl.search = '';
+      headers.Authorization = `Bearer ${apiKey}`;
+      upstreamBody = JSON.stringify({
+        model: rawModel,
+        temperature,
+        max_tokens: maxTokens,
+        messages: [
+          ...(systemText ? [{ role: 'system', content: systemText }] : []),
+          { role: 'user', content: userText },
+        ],
+      });
+    }
+
+    try {
+      const upstream = await fetch(targetUrl.toString(), {
+        method: 'POST',
+        headers,
+        body: upstreamBody,
+      });
+      const contentType = upstream.headers.get('content-type') || '';
+      const rawText = await upstream.text();
+      if (!upstream.ok) {
+        if (contentType.toLowerCase().includes('json')) {
+          res.status(upstream.status).type('application/json').send(rawText);
+          return;
+        }
+        res.status(upstream.status).json({
+          error: {
+            status: `HTTP_${upstream.status}`,
+            message: summarizeUpstreamText(rawText, 120) || `上游请求失败 (${upstream.status})`,
+          },
+        });
+        return;
+      }
+      if (!contentType.toLowerCase().includes('json')) {
+        res.status(502).json({
+          error: {
+            status: 'INVALID_CONTENT_TYPE',
+            message: `上游返回了非 JSON 内容（${summarizeUpstreamText(rawText, 120) || contentType || '未知'}）`,
+          },
+        });
+        return;
+      }
+      const data = JSON.parse(rawText) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = gemini
+        ? (data?.candidates?.[0]?.content?.parts || [])
+            .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+            .join('')
+            .trim()
+        : (data?.choices?.[0]?.message?.content || '').trim();
+      if (!text) {
+        res.status(502).json({
+          error: { status: 'EMPTY_RESPONSE', message: '接口未返回有效文本，请检查模型名称' },
+        });
+        return;
+      }
+      res.json({ text });
+    } catch (err) {
+      res.status(502).json({
+        error: {
+          status: 'UPSTREAM_ERROR',
+          message: err instanceof Error ? err.message : '代理连接上游接口失败',
+        },
+      });
+    }
+  });
+
   // Proxy Chess.com recent & archived games (supports ?archive=YYYY/MM pagination)
   app.get('/api/chesscom/games/:username', async (req: Request, res: Response) => {
     const rawUser = String(req.params.username || '').trim().toLowerCase();

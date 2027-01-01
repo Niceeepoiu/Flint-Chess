@@ -2,7 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
   Cpu,
+  Eye,
+  EyeOff,
   Loader2,
   Moon,
   Palette,
@@ -123,6 +126,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [fetchingModels, setFetchingModels] = useState(false);
   const [modelFetchError, setModelFetchError] = useState<AiModelFetchErrorInfo | null>(null);
   const [staleModelWarning, setStaleModelWarning] = useState<string | null>(null);
+  const [showApiKey, setShowApiKey] = useState(false);
   const modelFetchAbortRef = useRef<AbortController | null>(null);
 
   // Snapshot settings cleanly whenever modal opens so edits stay isolated in draft
@@ -142,10 +146,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setFetchingModels(false);
       setModelFetchError(null);
       setStaleModelWarning(null);
+      setShowApiKey(false);
       setFetchedModels(getCachedAiModels(snap.aiReview.endpoint) ?? []);
     } else {
       modelFetchAbortRef.current?.abort();
       modelFetchAbortRef.current = null;
+      setShowApiKey(false);
     }
     // Intentionally snapshot only when modal opens (not on every unrelated parent render)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -869,20 +875,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           >
                             API 密钥
                           </label>
-                          <input
-                            id="ai-review-apikey"
-                            data-testid="settings-ai-key-input"
-                            type="password"
-                            autoComplete="off"
-                            value={draftSettings.aiReview.apiKey}
-                            onChange={(e) => updateDraftAi({ apiKey: e.target.value })}
-                            placeholder={
-                              isGemini
-                                ? '已由服务端自动提供，可留空'
-                                : '输入 API 密钥，本地 Ollama 可留空'
-                            }
-                            className="lan-input w-full text-xs"
-                          />
+                          <div className="settings-key-wrap">
+                            <input
+                              id="ai-review-apikey"
+                              data-testid="settings-ai-key-input"
+                              type={showApiKey ? 'text' : 'password'}
+                              autoComplete="off"
+                              spellCheck={false}
+                              value={draftSettings.aiReview.apiKey}
+                              onChange={(e) => updateDraftAi({ apiKey: e.target.value })}
+                              placeholder="输入 API 密钥"
+                              className="lan-input settings-key-input text-xs"
+                            />
+                            <button
+                              type="button"
+                              data-testid="settings-ai-key-toggle-btn"
+                              aria-label={showApiKey ? '隐藏 API 密钥' : '显示 API 密钥'}
+                              aria-pressed={showApiKey}
+                              onClick={() => setShowApiKey((prev) => !prev)}
+                              className="settings-key-toggle-btn"
+                            >
+                              {showApiKey ? (
+                                <EyeOff className="w-4 h-4" aria-hidden="true" />
+                              ) : (
+                                <Eye className="w-4 h-4" aria-hidden="true" />
+                              )}
+                            </button>
+                          </div>
                         </div>
 
                         <div className="space-y-1.5">
@@ -893,33 +912,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             模型名称
                           </label>
                           <div className="flex items-center gap-2">
-                            <select
-                              id="ai-review-model"
-                              data-testid="settings-ai-model-select"
-                              disabled={selectDisabled}
-                              value={selectValue}
-                              onChange={(e) => updateDraftAi({ model: e.target.value })}
-                              className="lan-input flex-1 min-w-0 text-xs disabled:opacity-60 disabled:cursor-not-allowed"
-                            >
-                              {selectDisabled ? (
-                                <option value="">{placeholderText}</option>
-                              ) : (
-                                <>
+                            <div className={`settings-select-wrap ${selectDisabled ? 'is-disabled' : ''}`}>
+                              <select
+                                id="ai-review-model"
+                                data-testid="settings-ai-model-select"
+                                disabled={selectDisabled}
+                                value={selectValue}
+                                onChange={(e) => updateDraftAi({ model: e.target.value })}
+                                className="settings-select"
+                              >
+                                {selectDisabled ? (
                                   <option value="">{placeholderText}</option>
-                                  {fetchedModels.map((modelId) => (
-                                    <option key={modelId} value={modelId}>
-                                      {modelId}
-                                    </option>
-                                  ))}
-                                </>
-                              )}
-                            </select>
+                                ) : (
+                                  <>
+                                    <option value="">{placeholderText}</option>
+                                    {fetchedModels.map((modelId) => (
+                                      <option key={modelId} value={modelId}>
+                                        {modelId}
+                                      </option>
+                                    ))}
+                                  </>
+                                )}
+                              </select>
+                              <ChevronDown className="settings-select-chevron" aria-hidden="true" />
+                            </div>
                             <button
                               type="button"
                               data-testid="settings-ai-refresh-models-btn"
                               disabled={fetchingModels}
                               onClick={handleRefreshModels}
-                              className="inline-flex items-center justify-center gap-1.5 h-[34px] px-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] disabled:opacity-55 disabled:cursor-not-allowed text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0"
+                              className="inline-flex items-center justify-center gap-1.5 h-[36px] px-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] disabled:opacity-55 disabled:cursor-not-allowed text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0"
                             >
                               <RefreshCw
                                 className={`w-3.5 h-3.5 ${
@@ -1004,8 +1026,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {/* Privacy & Network Notice */}
                 <section className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] p-4 space-y-1 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
                   <div className="font-semibold text-[var(--text-primary)]">隐私与网络说明</div>
-                  <p>密钥仅保存在当前浏览器本地，不会上传至第三方服务器。</p>
-                  <p>请求由浏览器直接发出，需目标接口支持跨域访问。请求失败时仍保留本地评语。</p>
+                  <p>密钥仅保存在当前浏览器本地；直连遇跨域限制时将自动尝试同源代理转发，请求失败时仍保留本地评语。</p>
                 </section>
               </div>
             )}

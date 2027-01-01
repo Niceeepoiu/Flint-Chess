@@ -584,19 +584,13 @@ export async function fetchAvailableAiModels(
   }
 
   const requestUrl = gemini
-    ? '/api/gemini/models'
+    ? apiKey
+      ? '/api/ai/models'
+      : '/api/gemini/models'
     : normalizeModelsUrl(validatedBaseUrl.toString());
 
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-  };
-  if (!gemini && apiKey) {
-    headers.Authorization = `Bearer ${apiKey}`;
-  }
-
   const controller = new AbortController();
-  const timeoutMs = options?.timeoutMs ?? 12000;
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const timeoutId = setTimeout(() => controller.abort(), options?.timeoutMs ?? 12000);
   const onExternalAbort = () => controller.abort();
   if (options?.signal) {
     if (options.signal.aborted) {
@@ -609,29 +603,19 @@ export async function fetchAvailableAiModels(
     options.signal.addEventListener('abort', onExternalAbort, { once: true });
   }
 
-  try {
-    const response = await fetch(requestUrl, {
-      method: 'GET',
-      ...(gemini ? {} : { mode: 'cors' as RequestMode, credentials: 'omit' as RequestCredentials }),
-      headers,
-      signal: controller.signal,
-    });
-
+  const doFetchAndParse = async (
+    fetchUrl: string,
+    init: RequestInit,
+    isProxy: boolean
+  ): Promise<string[]> => {
+    const response = await fetch(fetchUrl, { ...init, signal: controller.signal });
     const contentType = response.headers.get('content-type') || '';
     const rawText = await response.text();
 
-    if (!response.ok) {
+    if (!response.ok || !contentType.toLowerCase().includes('json')) {
       throw new AiModelFetchError(
         classifyHttpModelFetchError(response.status, contentType, rawText, {
-          isServerProxy: gemini,
-        })
-      );
-    }
-
-    if (!contentType.toLowerCase().includes('json')) {
-      throw new AiModelFetchError(
-        classifyHttpModelFetchError(response.status, contentType, rawText, {
-          isServerProxy: gemini,
+          isServerProxy: isProxy,
         })
       );
     }
@@ -656,6 +640,65 @@ export async function fetchAvailableAiModels(
         detail: '未找到可用于文本对话的模型',
         hint: '请检查账户模型权限或更换其他接口地址。',
       });
+    }
+
+    return models;
+  };
+
+  try {
+    let models: string[];
+    if (gemini) {
+      models = await doFetchAndParse(
+        requestUrl,
+        apiKey
+          ? {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({ baseUrl: validatedBaseUrl.toString(), apiKey }),
+            }
+          : { method: 'GET', headers: { Accept: 'application/json' } },
+        true
+      );
+    } else {
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+      try {
+        models = await doFetchAndParse(
+          requestUrl,
+          { method: 'GET', mode: 'cors', credentials: 'omit', headers },
+          false
+        );
+      } catch (directErr) {
+        const isCorsOrNetwork =
+          !local &&
+          !(directErr instanceof AiModelFetchError) &&
+          directErr instanceof Error &&
+          (directErr.name === 'TypeError' ||
+            directErr.message.includes('Failed to fetch') ||
+            directErr.message.includes('NetworkError') ||
+            directErr.message.includes('CORS'));
+        if (!isCorsOrNetwork) {
+          throw directErr;
+        }
+        // Automatically retry via same-origin Worker/Express proxy on CORS or network block
+        try {
+          models = await doFetchAndParse(
+            '/api/ai/models',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({ baseUrl: validatedBaseUrl.toString(), apiKey }),
+            },
+            true
+          );
+        } catch (proxyErr) {
+          // If same-origin proxy route is absent (static host HTML 404), keep clear CORS guidance
+          if (proxyErr instanceof AiModelFetchError && proxyErr.info.status === 404) {
+            throw directErr;
+          }
+          throw proxyErr;
+        }
+      }
     }
 
     modelListCache.set(cacheKey, models);
@@ -703,8 +746,9 @@ export async function fetchAvailableAiModels(
   }
 }
 
-async function executeGeminiServerRequest(
+async function executeGeminiProxyRequest(
   settings: AiReviewSettings,
+  baseUrl: string,
   payload: AiExecutionPayload,
   externalSignal?: AbortSignal
 ): Promise<string> {
@@ -712,7 +756,13 @@ async function executeGeminiServerRequest(
   if (!model) {
     throw new Error('请先拉取并选择可用模型');
   }
-  const serverUrl = payload.mode === 'test' ? '/api/gemini/test' : '/api/gemini/commentary';
+  const apiKey = settings.apiKey.trim();
+  const useGenericProxy = Boolean(apiKey);
+  const serverUrl = useGenericProxy
+    ? '/api/ai/chat'
+    : payload.mode === 'test'
+      ? '/api/gemini/test'
+      : '/api/gemini/commentary';
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), payload.timeoutMs);
@@ -730,13 +780,23 @@ async function executeGeminiServerRequest(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(
-        payload.mode === 'test'
-          ? { model }
-          : {
+        useGenericProxy
+          ? {
+              baseUrl,
+              apiKey,
               model,
               system: payload.system,
               user: payload.user,
+              temperature: payload.temperature,
+              maxTokens: payload.maxTokens,
             }
+          : payload.mode === 'test'
+            ? { model }
+            : {
+                model,
+                system: payload.system,
+                user: payload.user,
+              }
       ),
       signal: controller.signal,
     });
@@ -775,7 +835,12 @@ async function executeAiRequest(
   const validatedBaseUrl = validateAiBaseUrl(settings.endpoint);
 
   if (isGeminiEndpoint(validatedBaseUrl.toString())) {
-    return executeGeminiServerRequest(settings, payload, externalSignal);
+    return executeGeminiProxyRequest(
+      settings,
+      validatedBaseUrl.toString(),
+      payload,
+      externalSignal
+    );
   }
 
   const apiKey = settings.apiKey.trim();
@@ -820,18 +885,55 @@ async function executeAiRequest(
   };
 
   try {
-    const response = await fetch(url, {
-      method: 'POST',
-      mode: 'cors',
-      credentials: 'omit',
-      headers,
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
+    let response: Response;
+    let viaProxy = false;
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        mode: 'cors',
+        credentials: 'omit',
+        headers,
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } catch (directErr) {
+      const isCorsOrNetwork =
+        !local &&
+        directErr instanceof Error &&
+        (directErr.name === 'TypeError' ||
+          directErr.message.includes('Failed to fetch') ||
+          directErr.message.includes('NetworkError') ||
+          directErr.message.includes('CORS'));
+      if (!isCorsOrNetwork) {
+        throw directErr;
+      }
+      // Retry via same-origin Worker/Express AI proxy when direct call hits CORS/network block
+      const proxyResp = await fetch('/api/ai/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          baseUrl: validatedBaseUrl.toString(),
+          apiKey,
+          model,
+          system: payload.system,
+          user: payload.user,
+          temperature: payload.temperature,
+          maxTokens: payload.maxTokens,
+        }),
+        signal: controller.signal,
+      });
+      if (proxyResp.status === 404) {
+        throw directErr;
+      }
+      response = proxyResp;
+      viaProxy = true;
+    }
 
     const data = await parseJsonResponse<{
+      text?: string;
       choices?: Array<{ message?: { content?: string } }>;
     }>(response, {
+      isServerProxy: viaProxy,
       fallbackErrorMessage:
         response.status === 401 || response.status === 403
           ? 'API 密钥无效或无访问权限'
@@ -840,7 +942,9 @@ async function executeAiRequest(
             : '接口请求失败',
     });
 
-    const content = data?.choices?.[0]?.message?.content?.trim();
+    const content = viaProxy
+      ? data?.text?.trim()
+      : data?.choices?.[0]?.message?.content?.trim();
 
     if (!content) {
       throw new Error('接口未返回有效文本，请检查模型名称与接口地址');

@@ -1988,6 +1988,121 @@ input[type="number"]::-webkit-inner-spin-button {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
+/* Settings: API key input with visibility toggle */
+.settings-key-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.settings-key-input {
+  width: 100%;
+  padding-right: 36px;
+  font-family: var(--font-sans);
+}
+
+.settings-key-toggle-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.settings-key-toggle-btn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.settings-key-toggle-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-green) 50%, transparent);
+  outline-offset: -1px;
+}
+
+/* Settings: Unified custom-styled model select dropdown */
+.settings-select-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.settings-select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  width: 100%;
+  height: 36px;
+  padding: 0 34px 0 11px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.4;
+  outline: none;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.settings-select:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background-color: var(--bg-elevated);
+}
+
+.settings-select:focus {
+  border-color: var(--accent-green);
+  background-color: var(--bg-elevated);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-green) 16%, transparent);
+}
+
+.settings-select:disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+  color: var(--text-muted);
+  background-color: var(--bg-app);
+}
+
+.settings-select option {
+  background-color: var(--bg-panel);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+}
+
+.settings-select-chevron {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 15px;
+  height: 15px;
+  color: var(--text-muted);
+  pointer-events: none;
+  transition: opacity 150ms ease, color 150ms ease;
+}
+
+.settings-select-wrap.is-disabled .settings-select-chevron {
+  opacity: 0.45;
+}
+
+.settings-select-wrap:not(.is-disabled):focus-within .settings-select-chevron {
+  color: var(--accent-green);
+}
+
 /* ====== Player Bar Countdown Clock ====== */
 .player-clock-pill {
   display: inline-flex;
@@ -3398,6 +3513,8 @@ input[type="number"]::-webkit-inner-spin-button {
   .lan-modal-card,
   .settings-seg-grid,
   .settings-seg-btn,
+  .settings-select,
+  .settings-key-toggle-btn,
   .player-clock-pill,
   .play-tc-chip,
   .lan-custom-tc-row,

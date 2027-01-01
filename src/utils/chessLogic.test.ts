@@ -1588,5 +1588,138 @@ test('fetches, filters, caches, and classifies errors for dynamic AI model lists
   }
 });
 
+test('retries via same-origin AI proxy on CORS failures and routes Gemini with user key through /api/ai/*', async () => {
+  clearAiModelsCache();
+  const originalFetch = globalThis.fetch;
+
+  try {
+    // 1. Direct CORS failure -> automatic POST /api/ai/models proxy success & cache
+    const calls1: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      calls1.push(`${init?.method ?? 'GET'} ${url}`);
+      if (url.startsWith('https://cors-blocked.example.com/')) {
+        throw new TypeError('Failed to fetch');
+      }
+      assert.equal(url, '/api/ai/models');
+      const body = JSON.parse(String(init?.body ?? '{}')) as { baseUrl?: string; apiKey?: string };
+      assert.equal(body.baseUrl, 'https://cors-blocked.example.com/v1');
+      assert.equal(body.apiKey, 'sk-proxy');
+      return new Response(JSON.stringify({ data: [{ id: 'proxy-b' }, { id: 'proxy-a' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const proxied = await fetchAvailableAiModels({
+      endpoint: 'https://cors-blocked.example.com/v1',
+      apiKey: 'sk-proxy',
+    });
+    assert.deepEqual(proxied, ['proxy-a', 'proxy-b']);
+    assert.deepEqual(calls1, [
+      'GET https://cors-blocked.example.com/v1/models',
+      'POST /api/ai/models',
+    ]);
+    assert.deepEqual(getCachedAiModels('https://cors-blocked.example.com/v1'), ['proxy-a', 'proxy-b']);
+
+    // 2. Direct CORS failure -> proxy 404 HTML preserves original CORS error without HTML dump
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.startsWith('https://no-proxy.example.com/')) {
+        throw new TypeError('Failed to fetch');
+      }
+      return new Response('<!DOCTYPE html><html><body>404 Not Found</body></html>', {
+        status: 404,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+    }) as typeof fetch;
+
+    await assert.rejects(
+      () =>
+        fetchAvailableAiModels(
+          { endpoint: 'https://no-proxy.example.com/v1', apiKey: 'sk-test' },
+          { forceRefresh: true }
+        ),
+      (err: unknown) =>
+        err instanceof AiModelFetchError &&
+        err.info.detail.includes('CORS') &&
+        !err.info.detail.includes('<!DOCTYPE')
+    );
+
+    // 3. Direct CORS failure -> proxy 401 JSON surfaces real 401 error + hint
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.startsWith('https://bad-key.example.com/')) {
+        throw new TypeError('Failed to fetch');
+      }
+      return new Response(JSON.stringify({ error: { message: 'Invalid API key' } }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    await assert.rejects(
+      () =>
+        fetchAvailableAiModels(
+          { endpoint: 'https://bad-key.example.com/v1', apiKey: 'sk-bad' },
+          { forceRefresh: true }
+        ),
+      (err: unknown) =>
+        err instanceof AiModelFetchError &&
+        err.info.detail.includes('401') &&
+        err.info.detail.includes('Invalid API key') &&
+        err.info.hint.includes('API Key')
+    );
+
+    // 4. Gemini with user key routes models -> POST /api/ai/models and test -> POST /api/ai/chat
+    const geminiCalls: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      geminiCalls.push({ url, method: init?.method ?? 'GET', body });
+      if (url === '/api/ai/models') {
+        return new Response(
+          JSON.stringify({
+            models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ text: '连接正常' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const gModels = await fetchAvailableAiModels(
+      {
+        endpoint: 'https://generativelanguage.googleapis.com/v1beta',
+        apiKey: 'AIza-user-key',
+      },
+      { forceRefresh: true }
+    );
+    assert.deepEqual(gModels, ['gemini-2.5-flash']);
+
+    const reply = await testAiConnection({
+      enabled: true,
+      endpoint: 'https://generativelanguage.googleapis.com/v1beta',
+      apiKey: 'AIza-user-key',
+      model: 'gemini-2.5-flash',
+    });
+    assert.equal(reply, '连接正常');
+    assert.equal(geminiCalls.length, 2);
+    assert.equal(geminiCalls[0].url, '/api/ai/models');
+    assert.equal(geminiCalls[0].method, 'POST');
+    assert.equal(geminiCalls[0].body.apiKey, 'AIza-user-key');
+    assert.equal(geminiCalls[1].url, '/api/ai/chat');
+    assert.equal(geminiCalls[1].method, 'POST');
+    assert.equal(geminiCalls[1].body.model, 'gemini-2.5-flash');
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearAiModelsCache();
+  }
+});
+
+
 
 
