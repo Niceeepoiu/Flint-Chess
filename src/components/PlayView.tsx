@@ -139,7 +139,7 @@ interface PlayViewProps {
     pgn: string,
     title: string,
     returnTarget?: ReviewReturnTarget,
-    initialTab?: 'review' | 'analysis'
+    initialTab?: 'review' | 'info'
   ) => void;
   onNotify: (text: string, type?: 'error' | 'success' | 'info') => void;
 }

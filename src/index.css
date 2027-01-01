@@ -987,9 +987,8 @@
 }
 
 .settings-piece-btn.is-active {
-  border-color: var(--accent-green);
-  background-color: var(--bg-elevated);
-  box-shadow: 0 0 0 1px var(--accent-green);
+  border-color: color-mix(in srgb, var(--accent-green) 42%, transparent);
+  background-color: color-mix(in srgb, var(--accent-green) 8%, var(--bg-panel));
 }
 
 .settings-piece-preview {

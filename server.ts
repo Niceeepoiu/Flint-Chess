@@ -1,17 +1,141 @@
+import 'dotenv/config';
 import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const USER_AGENT = 'FlintChess/1.0 (https://github.com/flintchess)';
 const USERNAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const MODEL_NAME_RE = /^[a-zA-Z0-9._-]{1,80}$/;
+const DEFAULT_GEMINI_MODEL = 'gemini-helium';
+
+let cachedGeminiClient: GoogleGenAI | null = null;
+let cachedGeminiKey = '';
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  if (!cachedGeminiClient || cachedGeminiKey !== apiKey) {
+    cachedGeminiKey = apiKey;
+    cachedGeminiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedGeminiClient;
+}
+
+function sanitizeGeminiModel(rawModel: unknown): string {
+  if (typeof rawModel !== 'string') return DEFAULT_GEMINI_MODEL;
+  const cleaned = rawModel.trim().replace(/^models\//, '');
+  if (!cleaned || !MODEL_NAME_RE.test(cleaned)) {
+    return DEFAULT_GEMINI_MODEL;
+  }
+  return cleaned;
+}
+
+function extractUpstreamError(err: unknown): { status: number; message: string } {
+  const fallback = { status: 502, message: 'Gemini 服务请求失败，请稍后重试' };
+  if (!err || typeof err !== 'object') return fallback;
+  const rec = err as { status?: number; statusCode?: number; message?: string };
+  const rawStatus = Number(rec.status ?? rec.statusCode);
+  const status =
+    Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 502;
+  const rawMsg = typeof rec.message === 'string' ? rec.message.trim() : '';
+  return {
+    status,
+    message: rawMsg || fallback.message,
+  };
+}
 
 async function startServer() {
   const app = express();
   const port = Number(process.env.PORT || 3000);
+  app.use(express.json({ limit: '1mb' }));
+
+  // Server-side Gemini move commentary route using process.env.GEMINI_API_KEY
+  app.post('/api/gemini/commentary', async (req: Request, res: Response) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(500).json({
+        error: '服务端未配置 GEMINI_API_KEY，请在 Settings > Secrets 中设置后重试',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      model?: unknown;
+      system?: unknown;
+      user?: unknown;
+    };
+
+    const userText = typeof body.user === 'string' ? body.user.trim() : '';
+    const systemText = typeof body.system === 'string' ? body.system.trim() : '';
+    if (!userText || userText.length > 8000 || systemText.length > 4000) {
+      res.status(400).json({ error: '请求内容无效或超出长度限制' });
+      return;
+    }
+
+    const model = sanitizeGeminiModel(body.model);
+
+    try {
+      const interaction = await ai.interactions.create({
+        model,
+        input: userText,
+        ...(systemText ? { system_instruction: systemText } : {}),
+        store: false,
+      });
+
+      const text = interaction.output_text?.trim();
+      if (!text) {
+        res.status(502).json({ error: 'Gemini 未返回有效文本内容，请检查模型名称' });
+        return;
+      }
+
+      res.json({ text });
+    } catch (err) {
+      const { status, message } = extractUpstreamError(err);
+      res.status(status).json({ error: `HTTP ${status}：${message}` });
+    }
+  });
+
+  // Server-side Gemini connectivity test route using process.env.GEMINI_API_KEY
+  app.post('/api/gemini/test', async (req: Request, res: Response) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(500).json({
+        error: '服务端未配置 GEMINI_API_KEY，请在 Settings > Secrets 中设置后重试',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as { model?: unknown };
+    const model = sanitizeGeminiModel(body.model);
+
+    try {
+      const interaction = await ai.interactions.create({
+        model,
+        input: '测试连接',
+        system_instruction: '你是一个连通性测试助手，请只回复「连接正常」。',
+        store: false,
+      });
+
+      const text = interaction.output_text?.trim();
+      if (!text) {
+        res.status(502).json({ error: 'Gemini 未返回有效文本内容，请检查模型名称' });
+        return;
+      }
+
+      res.json({ text });
+    } catch (err) {
+      const { status, message } = extractUpstreamError(err);
+      res.status(status).json({ error: `HTTP ${status}：${message}` });
+    }
+  });
 
   // Proxy Chess.com recent & archived games (supports ?archive=YYYY/MM pagination)
   app.get('/api/chesscom/games/:username', async (req: Request, res: Response) => {

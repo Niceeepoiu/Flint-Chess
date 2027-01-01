@@ -1,6 +1,7 @@
 import type {
   AccentColorId,
   BoardThemeId,
+  BrilliantSensitivity,
   MoveInputMode,
   PieceStyleId,
   UserSettings,
@@ -15,6 +16,29 @@ export const DEFAULT_AI_REVIEW_SETTINGS = {
   model: 'gpt-4o-mini',
 };
 
+export const REVIEW_DEPTH_OPTIONS = [10, 15, 20] as const;
+
+export const BRILLIANT_SENSITIVITY_OPTIONS: Record<
+  BrilliantSensitivity,
+  { id: BrilliantSensitivity; label: string; desc: string }
+> = {
+  strict: {
+    id: 'strict',
+    label: '严格',
+    desc: '只标记零误差的关键弃子',
+  },
+  balanced: {
+    id: 'balanced',
+    label: '均衡',
+    desc: '稳定性与识别度均衡',
+  },
+  generous: {
+    id: 'generous',
+    label: '宽松',
+    desc: '放宽门槛，捕捉更多战术弃子',
+  },
+};
+
 export const DEFAULT_SETTINGS: UserSettings = {
   theme: 'light',
   boardTheme: 'lichess-brown',
@@ -24,6 +48,8 @@ export const DEFAULT_SETTINGS: UserSettings = {
   showOpponentTheme: true,
   moveInputMode: 'both',
   enablePremove: true,
+  reviewDepth: 15,
+  brilliantSensitivity: 'balanced',
   aiReview: { ...DEFAULT_AI_REVIEW_SETTINGS },
 };
 
@@ -195,6 +221,16 @@ export function loadUserSettings(): UserSettings {
         typeof parsed.enablePremove === 'boolean'
           ? parsed.enablePremove
           : DEFAULT_SETTINGS.enablePremove,
+      reviewDepth:
+        typeof parsed.reviewDepth === 'number' &&
+        (REVIEW_DEPTH_OPTIONS as readonly number[]).includes(parsed.reviewDepth)
+          ? (parsed.reviewDepth as (typeof REVIEW_DEPTH_OPTIONS)[number])
+          : DEFAULT_SETTINGS.reviewDepth,
+      brilliantSensitivity:
+        parsed.brilliantSensitivity &&
+        parsed.brilliantSensitivity in BRILLIANT_SENSITIVITY_OPTIONS
+          ? parsed.brilliantSensitivity
+          : DEFAULT_SETTINGS.brilliantSensitivity,
       aiReview: {
         enabled:
           typeof parsed.aiReview?.enabled === 'boolean'

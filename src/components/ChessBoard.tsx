@@ -509,10 +509,13 @@ const EngineArrowsLayer = React.memo<EngineArrowsLayerProps>(({ arrows, flipped 
     <svg
       viewBox="0 0 800 800"
       className="absolute inset-0 w-full h-full pointer-events-none z-25"
-      style={{ willChange: 'transform, opacity' }}
+      style={{ willChange: 'transform, opacity', transition: 'none' }}
       aria-hidden="true"
     >
-      <g data-testid="engine-arrows-group" style={{ willChange: 'transform, opacity' }}>
+      <g
+        data-testid="engine-arrows-group"
+        style={{ willChange: 'transform, opacity', transition: 'none' }}
+      >
         {arrows.map((arrow) => {
           const style = getEngineArrowStyle(arrow.pvIndex);
           const geo = buildArrowLineAndHead(arrow.from, arrow.to, flipped, style, arrow.pvIndex);

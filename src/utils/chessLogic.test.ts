@@ -34,7 +34,13 @@ import {
   resolveQueriedGameOutcome,
   uciListToSan,
 } from './chessLogic';
-import { normalizeChatCompletionsUrl } from './aiCommentary';
+import {
+  AI_PROVIDER_PRESETS,
+  isGeminiEndpoint,
+  isLocalEndpoint,
+  normalizeChatCompletionsUrl,
+  normalizeGeminiGenerateContentUrl,
+} from './aiCommentary';
 import { LICHESS_SOUND_URLS, SOUND_COOLDOWN_MS, SOUND_LEVELS, resolveMoveSoundType } from './sound';
 import {
   DEFAULT_LAN_ROOM_CONFIG,
@@ -1187,28 +1193,61 @@ test('detects indirect sacrifices like 17...Be6!! and relaxes brilliant threshol
     false
   );
 
-  // Up to +7.0 (e.g. +6.5) is still eligible for brilliant, while > +7.0 (e.g. +7.8) or forced mate is excluded
+  // Stability guards under default balanced sensitivity: <= +5.0 allowed, > +5.0 or forced mate excluded
   const allowedLead = classifyMove({
-    evalBefore: { cp: 650, mate: null, depth: 12, pvUci: ['d1d4'], pvSan: ['Rxd4'], multipv: 1 },
-    evalAfter: { cp: 660, mate: null, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
+    evalBefore: { cp: 450, mate: null, depth: 12, pvUci: ['d1d4'], pvSan: ['Rxd4'], multipv: 1 },
+    evalAfter: { cp: 460, mate: null, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
     color: 'w',
     playedUci: 'd1d4',
     bestMoveUci: 'd1d4',
+    secondBestEval: { cp: 320, mate: null, depth: 12, pvUci: ['e2e4'], pvSan: ['e4'], multipv: 2 },
     moveNumber: 24,
     isSacrifice: true,
+    brilliantSensitivity: 'balanced',
   });
   assert.equal(allowedLead.classification, 'brilliant');
 
-  const crushing = classifyMove({
-    evalBefore: { cp: 780, mate: null, depth: 12, pvUci: ['d1d4'], pvSan: ['Rxd4'], multipv: 1 },
-    evalAfter: { cp: 790, mate: null, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
+  // Already crushing (> +5.0) is excluded in balanced mode, allowed in generous mode
+  const crushingBalanced = classifyMove({
+    evalBefore: { cp: 580, mate: null, depth: 12, pvUci: ['d1d4'], pvSan: ['Rxd4'], multipv: 1 },
+    evalAfter: { cp: 590, mate: null, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
     color: 'w',
     playedUci: 'd1d4',
     bestMoveUci: 'd1d4',
+    secondBestEval: { cp: 400, mate: null, depth: 12, pvUci: ['e2e4'], pvSan: ['e4'], multipv: 2 },
     moveNumber: 24,
     isSacrifice: true,
+    brilliantSensitivity: 'balanced',
   });
-  assert.notEqual(crushing.classification, 'brilliant');
+  assert.notEqual(crushingBalanced.classification, 'brilliant');
+
+  // Worsening move (eval drop / blunder) must NEVER be labeled brilliant
+  const worseningMove = classifyMove({
+    evalBefore: { cp: 150, mate: null, depth: 12, pvUci: ['d1d4'], pvSan: ['Rxd4'], multipv: 1 },
+    evalAfter: { cp: 90, mate: null, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
+    color: 'w',
+    playedUci: 'd1d4',
+    bestMoveUci: 'd1d4',
+    secondBestEval: { cp: -50, mate: null, depth: 12, pvUci: ['e2e4'], pvSan: ['e4'], multipv: 2 },
+    moveNumber: 24,
+    isSacrifice: true,
+    brilliantSensitivity: 'balanced',
+  });
+  assert.notEqual(worseningMove.classification, 'brilliant');
+
+  // Small candidate gap (< 100cp) must NOT trigger brilliant in balanced mode
+  const tinyGap = classifyMove({
+    evalBefore: { cp: 120, mate: null, depth: 12, pvUci: ['d1d4'], pvSan: ['Rxd4'], multipv: 1 },
+    evalAfter: { cp: 125, mate: null, depth: 12, pvUci: [], pvSan: [], multipv: 1 },
+    color: 'w',
+    playedUci: 'd1d4',
+    bestMoveUci: 'd1d4',
+    secondBestEval: { cp: 80, mate: null, depth: 12, pvUci: ['e2e4'], pvSan: ['e4'], multipv: 2 },
+    moveNumber: 24,
+    isSacrifice: true,
+    brilliantSensitivity: 'balanced',
+  });
+  assert.notEqual(tinyGap.classification, 'brilliant');
 
   const forcedMate = classifyMove({
     evalBefore: { cp: null, mate: 3, depth: 12, pvUci: ['d1d4'], pvSan: ['Rxd4'], multipv: 1 },
@@ -1220,6 +1259,41 @@ test('detects indirect sacrifices like 17...Be6!! and relaxes brilliant threshol
     isSacrifice: true,
   });
   assert.notEqual(forcedMate.classification, 'brilliant');
+});
+
+test('exposes AI provider presets, routes Gemini natively, and detects local Ollama endpoints', () => {
+  const ids = AI_PROVIDER_PRESETS.map((p) => p.id);
+  assert.deepEqual(ids, ['gemini', 'openai', 'deepseek', 'siliconflow', 'ollama']);
+
+  const geminiPreset = AI_PROVIDER_PRESETS.find((p) => p.id === 'gemini');
+  assert.ok(geminiPreset);
+  assert.equal(geminiPreset.endpoint, 'https://generativelanguage.googleapis.com/v1beta');
+  assert.equal(geminiPreset.model, 'gemini-2.5-flash');
+
+  assert.equal(isGeminiEndpoint('https://generativelanguage.googleapis.com/v1beta'), true);
+  assert.equal(isGeminiEndpoint('https://generativelanguage.googleapis.com/v1beta/openai'), true);
+  assert.equal(isGeminiEndpoint('https://api.openai.com/v1'), false);
+
+  assert.equal(
+    normalizeGeminiGenerateContentUrl(
+      'https://generativelanguage.googleapis.com/v1beta',
+      'gemini-2.5-flash',
+      'test-key'
+    ),
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=test-key'
+  );
+  assert.equal(
+    normalizeGeminiGenerateContentUrl(
+      'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+      'models/gemini-2.5-flash',
+      'abc 123'
+    ),
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=abc+123'
+  );
+
+  assert.equal(isLocalEndpoint('http://localhost:11434/v1/chat/completions'), true);
+  assert.equal(isLocalEndpoint('http://127.0.0.1:11434/v1/chat/completions'), true);
+  assert.equal(isLocalEndpoint('https://api.deepseek.com/v1/chat/completions'), false);
 });
 
 test('generates varied non-repetitive Chinese explanations across consecutive best moves', () => {

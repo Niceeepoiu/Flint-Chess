@@ -1,4 +1,4 @@
-import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import {
   ArrowLeft,
@@ -20,7 +20,6 @@ import {
 } from 'lucide-react';
 import type {
   EngineArrow,
-  EngineBackendStatus,
   EngineEval,
   MoveClassification,
   MoveReviewData,
@@ -55,7 +54,6 @@ import { PlayerBar } from './components/PlayerBar';
 import { EvalGraph } from './components/EvalGraph';
 import { MoveList } from './components/MoveList';
 import { ReviewSummary } from './components/ReviewSummary';
-import { EngineAnalysisPanel } from './components/EngineAnalysisPanel';
 import { GameInfoPanel } from './components/GameInfoPanel';
 import { ImportModal } from './components/ImportModal';
 import { SettingsModal } from './components/SettingsModal';
@@ -70,7 +68,7 @@ import {
 } from './components/PlayView';
 import { LanSessionProvider } from './contexts/LanSessionContext';
 
-type RightTab = 'review' | 'analysis' | 'info';
+type RightTab = 'review' | 'info';
 
 export default function App() {
   const [settings, setSettings] = useState<UserSettings>(() => loadUserSettings());
@@ -101,16 +99,7 @@ export default function App() {
   const [pendingAiRestore, setPendingAiRestore] = useState<SavedAiGameSnapshot | null>(null);
   const reviewedGameIdsRef = useRef<Set<string>>(new Set());
 
-  // Stockfish Live Analysis state
-  const [engineEnabled, setEngineEnabled] = useState(true);
-  const [engineDepth, setEngineDepth] = useState(15);
-  const [multiPv, setMultiPv] = useState(3);
-  const [engineStatus, setEngineStatus] = useState<EngineBackendStatus>('initializing');
-  const [liveAnalysis, setLiveAnalysis] = useState<PositionAnalysis | null>(null);
-  const [stabilizedArrowsState, setStabilizedArrowsState] = useState<{
-    fen: string;
-    arrows: EngineArrow[];
-  }>({ fen: '', arrows: [] });
+  // Arrow preview & player avatar state
   const [previewBestMoveState, setPreviewBestMoveState] = useState<{
     fen: string;
     uci: string;
@@ -121,17 +110,27 @@ export default function App() {
     blackAvatar?: string;
   }>({ gameId: 'kasparov-topalov-1999' });
 
-  // Game Review state
+  // Game Review state (arrowsByPly caches precomputed arrow coordinates synchronously per ply for zero-delay stepping)
   const [evalByPly, setEvalByPly] = useState<Record<number, EngineEval>>({
     0: { cp: 25, mate: null, depth: 0, pvUci: [], pvSan: [], multipv: 1 },
   });
+  const [arrowsByPly, setArrowsByPly] = useState<Record<number, EngineArrow[]>>({});
   const [reviewByPly, setReviewByPly] = useState<Record<number, MoveReviewData>>({});
   const [isReviewing, setIsReviewing] = useState(false);
   const [isLoadingGame, setIsLoadingGame] = useState(false);
   const [reviewStatusText, setReviewStatusText] = useState('');
   const [reviewProgress, setReviewProgress] = useState({ done: 0, total: 0 });
   const reviewSessionRef = useRef(0);
-  const evalRequestIdRef = useRef(0);
+  const reviewConfigRef = useRef({
+    reviewDepth: settings.reviewDepth || 15,
+    brilliantSensitivity: settings.brilliantSensitivity,
+  });
+  useEffect(() => {
+    reviewConfigRef.current = {
+      reviewDepth: settings.reviewDepth || 15,
+      brilliantSensitivity: settings.brilliantSensitivity,
+    };
+  }, [settings.reviewDepth, settings.brilliantSensitivity]);
 
   // Optional on-demand BYO-Key AI move commentary cache keyed by `${gameId}:${ply}`
   const [aiCommentaryByKey, setAiCommentaryByKey] = useState<Record<string, string>>({});
@@ -149,6 +148,22 @@ export default function App() {
   const showToast = useCallback((text: string, type: ToastMessage['type'] = 'error') => {
     const id = Date.now();
     setToast({ id, type, text });
+  }, []);
+
+  const toEngineArrows = useCallback((analysis: PositionAnalysis, maxCount = 3): EngineArrow[] => {
+    const seen = new Set<string>();
+    const out: EngineArrow[] = [];
+    for (const line of analysis.lines.slice(0, maxCount)) {
+      const uci = line.pvUci[0];
+      if (!uci || uci.length < 4) continue;
+      const from = uci.slice(0, 2);
+      const to = uci.slice(2, 4);
+      const key = `${from}${to}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ uci, from, to, pvIndex: line.multipv || out.length + 1 });
+    }
+    return out;
   }, []);
 
   // Sync theme attribute (`data-theme`), `.dark` class, and dynamic accent tokens on <html>
@@ -246,15 +261,11 @@ export default function App() {
     preloadPieceStyle(settings.pieceStyle);
   }, [settings.pieceStyle]);
 
-  // Subscribe to Stockfish engine status, preload default piece SVGs & Lichess sounds
+  // Preload default piece SVGs, Lichess sounds, and warm up Stockfish worker
   useEffect(() => {
     preloadPieceStyle('cburnett');
     soundPlayer.preloadAll();
-    const unsub = sharedStockfish.subscribeStatus(setEngineStatus);
     sharedStockfish.ensureReady().catch(() => {});
-    return () => {
-      unsub();
-    };
   }, []);
 
   // Pre-cache per-ply board frame data once per game so rapid Next/Prev stepping is O(1)
@@ -312,23 +323,20 @@ export default function App() {
     return reviewByPly[currentPly]?.classification ?? null;
   }, [variationMoves.length, currentPly, reviewByPly]);
 
-  // Active evaluation for EvalBar
+  // Active evaluation for EvalBar (synchronous from precomputed game review results)
   const activeEval: EngineEval | undefined = useMemo(() => {
-    if (liveAnalysis && liveAnalysis.fen === currentFen && liveAnalysis.lines.length > 0) {
-      return liveAnalysis.lines[0];
-    }
     if (variationMoves.length === 0) {
       return evalByPly[currentPly];
     }
     return undefined;
-  }, [liveAnalysis, currentFen, variationMoves.length, evalByPly, currentPly]);
+  }, [variationMoves.length, evalByPly, currentPly]);
 
   const previewBestMoveUci =
     previewBestMoveState && previewBestMoveState.fen === currentFen
       ? previewBestMoveState.uci
       : null;
 
-  // Displayed Engine Arrows (independent master switch never affects user right-click arrows/highlights)
+  // Displayed Engine Arrows — reads precomputed arrowsByPly synchronously on Next/Prev for zero-delay display
   const displayedEngineArrows: EngineArrow[] = useMemo(() => {
     if (!settings.showEngineArrows) return [];
 
@@ -343,14 +351,38 @@ export default function App() {
       ];
     }
 
-    if (!engineEnabled || stabilizedArrowsState.fen !== currentFen) return [];
-
-    // Full candidate arrows in Engine Analysis tab, free exploration branch, or persistent arrows ON
-    if (activeTab === 'analysis' || alwaysShowEngineArrows || variationMoves.length > 0) {
-      return stabilizedArrowsState.arrows;
+    if (variationMoves.length > 0) {
+      return [];
     }
 
-    // Default Review mode: keep board clean on ordinary moves; show 1-2 refutation arrows on critical errors
+    let resolvedArrows: EngineArrow[] = [];
+    const cached = arrowsByPly[currentPly];
+    if (cached && cached.length > 0) {
+      resolvedArrows = cached;
+    } else {
+      const nextRevBest = reviewByPly[currentPly + 1]?.bestMoveUci;
+      const evalBest = evalByPly[currentPly]?.pvUci[0];
+      const fallbackUci = evalBest || nextRevBest;
+      if (fallbackUci && fallbackUci.length >= 4) {
+        resolvedArrows = [
+          {
+            uci: fallbackUci,
+            from: fallbackUci.slice(0, 2),
+            to: fallbackUci.slice(2, 4),
+            pvIndex: 1,
+          },
+        ];
+      }
+    }
+
+    if (resolvedArrows.length === 0) return [];
+
+    // Full candidate arrows when persistent arrows toggle is ON
+    if (alwaysShowEngineArrows) {
+      return resolvedArrows;
+    }
+
+    // Default Review mode: keep board clean on ordinary moves; show 1-2 refutation arrows immediately on critical errors
     const isCriticalMistake =
       currentClassification === 'miss' ||
       currentClassification === 'blunder' ||
@@ -358,7 +390,7 @@ export default function App() {
       currentClassification === 'inaccuracy';
 
     if (isCriticalMistake) {
-      return stabilizedArrowsState.arrows.slice(0, 2);
+      return resolvedArrows.slice(0, 2);
     }
 
     return [];
@@ -366,12 +398,13 @@ export default function App() {
     settings.showEngineArrows,
     activeTab,
     previewBestMoveUci,
-    engineEnabled,
-    stabilizedArrowsState,
-    currentFen,
     alwaysShowEngineArrows,
     currentClassification,
     variationMoves.length,
+    arrowsByPly,
+    currentPly,
+    evalByPly,
+    reviewByPly,
   ]);
 
   // Endgame outcome badge shown strictly on the game's final position
@@ -381,112 +414,6 @@ export default function App() {
     }
     return resolveEndgameOutcome(game.metadata, currentFen);
   }, [variationMoves.length, game.moves.length, game.metadata, currentPly, currentFen]);
-
-  // Run debounced, cancellable Live Engine Analysis when on Review page so rapid stepping never lags or queues stale arrows
-  useEffect(() => {
-    const requestId = ++evalRequestIdRef.current;
-    if (activePage !== 'review' || !engineEnabled || isReviewing) return;
-
-    let cancelled = false;
-    let searchStarted = false;
-    let committedArrows = false;
-    let rafId: number | null = null;
-    let pendingAnalysis: PositionAnalysis | null = null;
-
-    const toArrows = (analysis: PositionAnalysis): EngineArrow[] => {
-      const seen = new Set<string>();
-      const out: EngineArrow[] = [];
-      for (const line of analysis.lines.slice(0, multiPv)) {
-        const uci = line.pvUci[0];
-        if (!uci || uci.length < 4) continue;
-        const from = uci.slice(0, 2);
-        const to = uci.slice(2, 4);
-        const key = `${from}${to}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({ uci, from, to, pvIndex: line.multipv || out.length + 1 });
-      }
-      return out;
-    };
-
-    const flushPending = () => {
-      rafId = null;
-      if (cancelled || requestId !== evalRequestIdRef.current || !pendingAnalysis) return;
-      const analysis = pendingAnalysis;
-      pendingAnalysis = null;
-      if (analysis.fen !== currentFen) return;
-      if (!committedArrows && analysis.depth >= 6 && analysis.lines.length >= multiPv) {
-        committedArrows = true;
-        setStabilizedArrowsState({ fen: currentFen, arrows: toArrows(analysis) });
-      }
-      startTransition(() => {
-        if (requestId !== evalRequestIdRef.current) return;
-        setLiveAnalysis(analysis);
-        if (variationMoves.length === 0 && analysis.lines[0]) {
-          setEvalByPly((prev) => ({
-            ...prev,
-            [currentPly]: analysis.lines[0],
-          }));
-        }
-      });
-    };
-
-    // Debounce 280ms so rapid Next/Prev clicks, arrow keys, or scrubbing never pile up Stockfish searches
-    const debounceTimer = setTimeout(() => {
-      if (cancelled || requestId !== evalRequestIdRef.current) return;
-      searchStarted = true;
-      sharedStockfish
-        .analyzePosition(currentFen, {
-          depth: engineDepth,
-          multiPv,
-          onUpdate: (analysis) => {
-            if (cancelled || requestId !== evalRequestIdRef.current || analysis.fen !== currentFen) {
-              return;
-            }
-            pendingAnalysis = analysis;
-            if (rafId === null) {
-              rafId = requestAnimationFrame(flushPending);
-            }
-          },
-        })
-        .then((finalAnalysis) => {
-          if (
-            cancelled ||
-            requestId !== evalRequestIdRef.current ||
-            finalAnalysis.fen !== currentFen ||
-            finalAnalysis.lines.length === 0
-          ) {
-            return;
-          }
-          if (rafId !== null) {
-            cancelAnimationFrame(rafId);
-            rafId = null;
-          }
-          pendingAnalysis = null;
-          setStabilizedArrowsState({ fen: currentFen, arrows: toArrows(finalAnalysis) });
-          startTransition(() => {
-            if (requestId !== evalRequestIdRef.current) return;
-            setLiveAnalysis(finalAnalysis);
-            if (variationMoves.length === 0 && finalAnalysis.lines[0]) {
-              setEvalByPly((prev) => ({
-                ...prev,
-                [currentPly]: finalAnalysis.lines[0],
-              }));
-            }
-          });
-        })
-        .catch(() => {});
-    }, 280);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(debounceTimer);
-      if (rafId !== null) cancelAnimationFrame(rafId);
-      if (searchStarted) {
-        sharedStockfish.stopCurrentSearch().catch(() => {});
-      }
-    };
-  }, [activePage, currentFen, engineEnabled, engineDepth, multiPv, isReviewing, currentPly, variationMoves.length]);
 
   const playMoveSoundForPly = useCallback(
     (ply: number) => {
@@ -637,64 +564,6 @@ export default function App() {
     [isLoadingGame, currentFen, currentPly, game.moves, goToPly, variationMoves.length]
   );
 
-  const handlePlayPvUci = useCallback(
-    (uci: string) => {
-      if (!uci || uci.length < 4) return;
-      if (activeTab === 'review') {
-        setActiveTab('analysis');
-      }
-      const from = uci.slice(0, 2);
-      const to = uci.slice(2, 4);
-      const promo = uci.length > 4 ? (uci[4] as PieceType) : undefined;
-      // Execute directly even when switching from review
-      setIsAutoPlaying(false);
-      const chess = new Chess(currentFen);
-      try {
-        const moveObj = chess.move({ from, to, promotion: promo || 'q' });
-        if (!moveObj) return;
-        const moveUci = `${moveObj.from}${moveObj.to}${moveObj.promotion ?? ''}`;
-        if (variationMoves.length === 0 && currentPly < game.moves.length) {
-          const nextMain = game.moves[currentPly];
-          if (nextMain && nextMain.uci === moveUci) {
-            goToPly(currentPly + 1);
-            return;
-          }
-        }
-        playMoveFeedback({
-          isCheckmate: chess.isCheckmate(),
-          isGameOver: chess.isGameOver(),
-          isCapture: Boolean(moveObj.captured),
-          isCheck: chess.inCheck(),
-          isCastle: moveObj.flags.includes('k') || moveObj.flags.includes('q'),
-          isPromotion: Boolean(moveObj.promotion),
-        });
-        setVariationMoves((prev) => [
-          ...prev,
-          {
-            ply: currentPly + variationMoves.length + 1,
-            moveNumber: Math.floor((currentPly + variationMoves.length) / 2) + 1,
-            color: moveObj.color,
-            san: moveObj.san,
-            uci: moveUci,
-            from: moveObj.from,
-            to: moveObj.to,
-            piece: moveObj.piece,
-            captured: moveObj.captured,
-            promotion: moveObj.promotion,
-            flags: moveObj.flags,
-            fen: chess.fen(),
-            fenBefore: currentFen,
-            isCheck: chess.inCheck(),
-            isCheckmate: chess.isCheckmate(),
-          },
-        ]);
-      } catch {
-        // ignore invalid PV
-      }
-    },
-    [activeTab, currentFen, currentPly, game.moves, goToPly, variationMoves.length]
-  );
-
   // Batch Game Review runner (auto-invoked on initial load & every game import)
   const runGameReview = useCallback(async (targetGame: ParsedGame) => {
     if (targetGame.moves.length === 0) return;
@@ -712,12 +581,14 @@ export default function App() {
       await sharedStockfish.stopCurrentSearch();
       if (reviewSessionRef.current !== sessionId) return;
 
-      const reviewDepth = 10;
+      const reviewDepth = reviewConfigRef.current.reviewDepth || 15;
+      const brilliantSensitivity = reviewConfigRef.current.brilliantSensitivity;
       const evalMap: Record<number, PositionAnalysis> = {};
 
       const initAnalysis = await sharedStockfish.analyzePosition(targetGame.initialFen, {
         depth: reviewDepth,
         multiPv: 2,
+        deterministic: true,
       });
       if (reviewSessionRef.current !== sessionId) return;
 
@@ -725,8 +596,9 @@ export default function App() {
       if (initAnalysis.lines[0]) {
         setEvalByPly((prev) => ({ ...prev, 0: initAnalysis.lines[0] }));
       }
+      setArrowsByPly((prev) => ({ ...prev, 0: toEngineArrows(initAnalysis, 2) }));
 
-      setReviewStatusText('Stockfish 深度分析中');
+      setReviewStatusText(`Stockfish 固定深度分析中 (${reviewDepth} 层)`);
       let prevReview: MoveReviewData | null = null;
 
       for (let i = 0; i < targetGame.moves.length; i++) {
@@ -736,6 +608,7 @@ export default function App() {
         const posAnalysis = await sharedStockfish.analyzePosition(move.fen, {
           depth: reviewDepth,
           multiPv: 2,
+          deterministic: true,
         });
 
         if (reviewSessionRef.current !== sessionId) return;
@@ -776,6 +649,7 @@ export default function App() {
           isCheck: move.isCheck,
           prevOpponentClassification: prevReview?.classification ?? null,
           prevOpponentWinLoss: prevReview?.winLoss ?? 0,
+          brilliantSensitivity,
         });
 
         const reviewEntry: MoveReviewData = {
@@ -800,6 +674,9 @@ export default function App() {
 
         prevReview = reviewEntry;
         setEvalByPly((prev) => ({ ...prev, [move.ply]: evalAfter }));
+        if (posAnalysis.fen === move.fen && posAnalysis.lines.length > 0) {
+          setArrowsByPly((prev) => ({ ...prev, [move.ply]: toEngineArrows(posAnalysis, 2) }));
+        }
         setReviewByPly((prev) => ({ ...prev, [move.ply]: reviewEntry }));
         setReviewProgress({ done: i + 1, total: targetGame.moves.length });
 
@@ -816,19 +693,26 @@ export default function App() {
         setReviewStatusText('');
       }
     }
-  }, [showToast]);
+  }, [showToast, toEngineArrows]);
 
   // Auto-trigger background review when entering Review page or loading a new game inside Review
   useEffect(() => {
     if (activePage !== 'review') return;
     if (reviewedGameIdsRef.current.has(game.id)) return;
+    let started = false;
     const timer = setTimeout(() => {
+      started = true;
       reviewedGameIdsRef.current.add(game.id);
       runGameReview(game);
     }, 150);
     return () => {
       clearTimeout(timer);
-      reviewSessionRef.current++;
+      if (started) {
+        reviewSessionRef.current++;
+        sharedStockfish.stopCurrentSearch().catch(() => {});
+        setIsReviewing(false);
+        setReviewStatusText('');
+      }
     };
   }, [activePage, game, runGameReview]);
 
@@ -897,8 +781,8 @@ export default function App() {
         setCurrentPly(0);
         setVariationMoves([]);
         setReviewByPly({});
+        setArrowsByPly({});
         setPreviewBestMoveState(null);
-        setStabilizedArrowsState({ fen: '', arrows: [] });
         setEvalByPly({
           0: { cp: 25, mate: null, depth: 0, pvUci: [], pvSan: [], multipv: 1 },
         });
@@ -940,7 +824,7 @@ export default function App() {
       pgn: string,
       title: string,
       returnTarget?: ReviewReturnTarget,
-      initialTab?: 'review' | 'analysis'
+      initialTab?: 'review' | 'info'
     ) => {
       handleLoadPgn(pgn, title, { source: 'pgn' });
       setReviewReturnTarget(returnTarget ?? null);
@@ -1294,12 +1178,11 @@ export default function App() {
           {/* Top Tabs */}
           <div
             role="tablist"
-            className="grid grid-cols-3 gap-1 p-1 rounded bg-[var(--bg-app)] border border-[var(--border-subtle)] shrink-0"
+            className="grid grid-cols-2 gap-1 p-1 rounded bg-[var(--bg-app)] border border-[var(--border-subtle)] shrink-0"
           >
             {(
               [
-                { id: 'review', label: '复盘 (Review)' },
-                { id: 'analysis', label: '引擎分析' },
+                { id: 'review', label: '复盘' },
                 { id: 'info', label: '对局信息' },
               ] as const
             ).map((tab) => (
@@ -1346,20 +1229,6 @@ export default function App() {
                 aiLoading={currentAiLoading}
                 aiError={currentAiError}
                 onRequestAiCommentary={handleRequestAiCommentary}
-              />
-            )}
-
-            {activeTab === 'analysis' && (
-              <EngineAnalysisPanel
-                enabled={engineEnabled}
-                onToggleEnabled={setEngineEnabled}
-                depth={engineDepth}
-                onChangeDepth={setEngineDepth}
-                multiPv={multiPv}
-                onChangeMultiPv={setMultiPv}
-                status={engineStatus}
-                analysis={liveAnalysis}
-                onPlayPvMove={handlePlayPvUci}
               />
             )}
 
@@ -1559,9 +1428,30 @@ export default function App() {
         open={settingsOpen}
         settings={settings}
         soundEnabled={soundEnabled}
-        onUpdateSettings={updateSettings}
-        onToggleTheme={handleToggleTheme}
-        onToggleSound={() => setSoundEnabled((s) => !s)}
+        onSaveSettings={(nextSettings, nextSoundEnabled) => {
+          const themeChanged = nextSettings.theme !== settings.theme;
+          if (themeChanged) {
+            const root = document.documentElement;
+            const rafs = themeSwitchRafRef.current;
+            if (rafs.outer !== null) cancelAnimationFrame(rafs.outer);
+            if (rafs.inner !== null) cancelAnimationFrame(rafs.inner);
+            root.setAttribute('data-theme-switching', 'true');
+            root.dataset.theme = nextSettings.theme;
+            root.classList.toggle('dark', nextSettings.theme === 'dark');
+            void root.offsetHeight;
+            rafs.outer = requestAnimationFrame(() => {
+              rafs.outer = null;
+              rafs.inner = requestAnimationFrame(() => {
+                rafs.inner = null;
+                root.removeAttribute('data-theme-switching');
+              });
+            });
+          }
+          setSettings(nextSettings);
+          saveUserSettings(nextSettings);
+          setSoundEnabled(nextSoundEnabled);
+          showToast('设置已保存', 'success');
+        }}
         onClose={() => setSettingsOpen(false)}
       />
 

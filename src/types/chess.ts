@@ -20,6 +20,9 @@ export type PieceStyleId = 'cburnett' | 'merida' | 'alpha';
 export type AccentColorId = 'red' | 'yellow' | 'green' | 'blue' | 'pink';
 export type MoveInputMode = 'click' | 'drag' | 'both';
 
+export type BrilliantSensitivity = 'strict' | 'balanced' | 'generous';
+export type ReviewDepthOption = 10 | 15 | 20;
+
 export interface AiReviewSettings {
   enabled: boolean;
   endpoint: string;
@@ -36,6 +39,8 @@ export interface UserSettings {
   showOpponentTheme: boolean;
   moveInputMode: MoveInputMode;
   enablePremove: boolean;
+  reviewDepth: ReviewDepthOption;
+  brilliantSensitivity: BrilliantSensitivity;
   aiReview: AiReviewSettings;
 }
 

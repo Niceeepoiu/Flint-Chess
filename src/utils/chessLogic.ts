@@ -1,5 +1,6 @@
 import { Chess, Move } from 'chess.js';
 import type {
+  BrilliantSensitivity,
   EndgameOutcome,
   EndgameReason,
   EngineEval,
@@ -409,6 +410,7 @@ export function classifyMove(params: {
   isCheck?: boolean;
   prevOpponentClassification?: MoveClassification | null;
   prevOpponentWinLoss?: number;
+  brilliantSensitivity?: BrilliantSensitivity;
 }): {
   classification: MoveClassification;
   winPctBefore: number;
@@ -430,6 +432,7 @@ export function classifyMove(params: {
     isCheck,
     prevOpponentClassification,
     prevOpponentWinLoss,
+    brilliantSensitivity = 'balanced',
   } = params;
 
   const whiteWinBefore = evalToWinPercent(evalBefore);
@@ -465,9 +468,16 @@ export function classifyMove(params: {
     evalBefore.mate !== null &&
     ((color === 'w' && evalBefore.mate > 0) || (color === 'b' && evalBefore.mate < 0));
 
+  const sensitivityCfg =
+    brilliantSensitivity === 'strict'
+      ? { maxCpLoss: 12, maxEvalDropCp: 15, uniqueGapCp: 150, maxLeadCp: 400 }
+      : brilliantSensitivity === 'generous'
+        ? { maxCpLoss: 25, maxEvalDropCp: 30, uniqueGapCp: 60, maxLeadCp: 650 }
+        : { maxCpLoss: 20, maxEvalDropCp: 20, uniqueGapCp: 100, maxLeadCp: 500 };
+
   // Check if there was a meaningful gap to 2nd best move (Great & Brilliant move detection)
   let onlyGoodMove = false;
-  let clearlyBetterThanSecond = isEngineBest || cpLoss <= 15;
+  let uniqueForBrilliant = isEngineBest && !secondBestEval;
   if (secondBestEval) {
     const secondWinWhite = evalToWinPercent(secondBestEval);
     const secondWinMover = color === 'w' ? secondWinWhite : 100 - secondWinWhite;
@@ -476,12 +486,20 @@ export function classifyMove(params: {
     if (isEngineBest && winPctAfter - secondWinMover >= 12 && winPctAfter >= 40) {
       onlyGoodMove = true;
     }
-    clearlyBetterThanSecond =
-      isEngineBest || winPctAfter - secondWinMover >= 4 || moverEvalAfterCp - secondCpMover >= 45;
+    const gapBeforeCp = moverEvalBeforeCp - secondCpMover;
+    const gapAfterCp = moverEvalAfterCp - secondCpMover;
+    uniqueForBrilliant =
+      gapBeforeCp >= sensitivityCfg.uniqueGapCp &&
+      gapAfterCp >= sensitivityCfg.uniqueGapCp - 25;
+  } else {
+    uniqueForBrilliant = isEngineBest || cpLoss <= Math.min(12, sensitivityCfg.maxCpLoss);
   }
 
-  const notCrushingBefore = !moverHadForcedMate && moverEvalBeforeCp <= 700;
-  const isNearBestForBrilliant = isEngineBest || cpLoss <= 25;
+  // Stability guards: never allow worsening blunders, forced mates, or crushing leads (> +5.0 in balanced)
+  const evalDidNotWorsen = moverEvalAfterCp - moverEvalBeforeCp >= -sensitivityCfg.maxEvalDropCp;
+  const notCrushingBefore = !moverHadForcedMate && moverEvalBeforeCp <= sensitivityCfg.maxLeadCp;
+  const isNearBestForBrilliant =
+    (isEngineBest || cpLoss <= sensitivityCfg.maxCpLoss) && evalDidNotWorsen;
 
   const opponentGaveChance =
     prevOpponentClassification === 'blunder' ||
@@ -499,7 +517,7 @@ export function classifyMove(params: {
     isNearBestForBrilliant &&
     winPctAfter >= 48 &&
     notCrushingBefore &&
-    clearlyBetterThanSecond
+    uniqueForBrilliant
   ) {
     classification = 'brilliant';
   } else if (onlyGoodMove) {

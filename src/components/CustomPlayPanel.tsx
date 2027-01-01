@@ -6,7 +6,6 @@ import {
   ChevronLast,
   ChevronLeft,
   ChevronRight,
-  Compass,
   Copy,
   FlipVertical2,
   History,
@@ -33,7 +32,7 @@ interface CustomPlayPanelProps {
     pgn: string,
     title: string,
     returnTarget?: ReviewReturnTarget,
-    initialTab?: 'review' | 'analysis'
+    initialTab?: 'review' | 'info'
   ) => void;
   onNotify: (text: string, type?: 'error' | 'success' | 'info') => void;
 }
@@ -189,7 +188,7 @@ export const CustomPlayPanel: React.FC<CustomPlayPanelProps> = ({
     onNotify('已复制当前 PGN', 'success');
   };
 
-  const handleJumpToReview = (targetTab: 'review' | 'analysis') => {
+  const handleJumpToReview = (targetTab: 'review' | 'info') => {
     if (moves.length === 0) {
       onNotify('请先在棋盘走至少一步再进入分析或复盘', 'info');
       return;
@@ -339,29 +338,18 @@ export const CustomPlayPanel: React.FC<CustomPlayPanelProps> = ({
           </div>
         </div>
 
-        {/* Jump to Engine Analysis or Review */}
+        {/* Jump to Review */}
         <div className="play-control-group">
-          <span className="play-control-label">分析与复盘</span>
-          <div className="play-btn-pair">
-            <button
-              type="button"
-              data-testid="custom-open-analysis-btn"
-              className="lan-btn"
-              onClick={() => handleJumpToReview('analysis')}
-            >
-              <Compass size={14} aria-hidden="true" />
-              <span>引擎分析</span>
-            </button>
-            <button
-              type="button"
-              data-testid="custom-open-review-btn"
-              className="lan-btn"
-              onClick={() => handleJumpToReview('review')}
-            >
-              <History size={14} aria-hidden="true" />
-              <span>进入复盘</span>
-            </button>
-          </div>
+          <span className="play-control-label">对局复盘</span>
+          <button
+            type="button"
+            data-testid="custom-open-review-btn"
+            className="lan-btn w-full"
+            onClick={() => handleJumpToReview('review')}
+          >
+            <History size={14} aria-hidden="true" />
+            <span>进入复盘</span>
+          </button>
         </div>
 
         {/* Move Record (reuses canonical .lan-moves-panel styling & Review-style transport buttons) */}

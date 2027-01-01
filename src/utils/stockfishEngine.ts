@@ -20,9 +20,63 @@ export class StockfishEngineManager {
   private activeDepth = 0;
   private onUpdateCb: ((analysis: PositionAnalysis) => void) | null = null;
   private waitingForStop = false;
+  private searchInFlight = false;
+  private acceptingOutput = false;
+  private stopPromise: Promise<void> | null = null;
   private stopResolvers: Array<() => void> = [];
   private initWaiters: Array<(ok: boolean) => void> = [];
   private readyWaiters: Array<() => void> = [];
+
+  // Deterministic result cache keyed by `${fen}|d${depth}|mpv${multiPv}` for full-strength analysis
+  private analysisCache = new Map<string, PositionAnalysis>();
+  private readonly maxCacheEntries = 600;
+
+  public getCachedAnalysis(fen: string, depth: number, multiPv: number): PositionAnalysis | null {
+    const key = `${fen}|d${depth}|mpv${multiPv}`;
+    return this.analysisCache.get(key) ?? null;
+  }
+
+  public clearAnalysisCache(): void {
+    this.analysisCache.clear();
+  }
+
+  private isMoveLegalInFen(fen: string, uci: string): boolean {
+    if (!uci || uci.length < 4) return false;
+    try {
+      const chess = new Chess(fen);
+      const move = chess.move({
+        from: uci.slice(0, 2),
+        to: uci.slice(2, 4),
+        promotion: uci.length > 4 ? uci[4] : undefined,
+      });
+      return Boolean(move);
+    } catch {
+      return false;
+    }
+  }
+
+  private setCachedAnalysis(fen: string, depth: number, multiPv: number, result: PositionAnalysis) {
+    if (result.lines.length === 0 || result.fen !== fen) return;
+    const topUci = result.lines[0]?.pvUci[0];
+    if (topUci && !this.isMoveLegalInFen(fen, topUci)) return;
+    const key = `${fen}|d${depth}|mpv${multiPv}`;
+    if (this.analysisCache.size >= this.maxCacheEntries) {
+      const oldestKey = this.analysisCache.keys().next().value;
+      if (oldestKey) this.analysisCache.delete(oldestKey);
+    }
+    this.analysisCache.set(key, result);
+  }
+
+  private waitForReady(timeoutMs = 1500): Promise<void> {
+    if (!this.worker) return Promise.resolve();
+    return Promise.race([
+      new Promise<void>((resolve) => {
+        this.readyWaiters.push(resolve);
+        this.worker?.postMessage('isready');
+      }),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+  }
 
   public subscribeStatus(cb: StatusListener): () => void {
     this.statusListeners.add(cb);
@@ -136,6 +190,9 @@ export class StockfishEngineManager {
 
     worker.onerror = () => {
       this.isFallbackMode = true;
+      this.searchInFlight = false;
+      this.acceptingOutput = false;
+      this.waitingForStop = false;
       this.setStatus('ready-fallback');
       if (this.activeResolve) {
         const res = this.activeResolve;
@@ -166,6 +223,8 @@ export class StockfishEngineManager {
     }
 
     if (line.startsWith('bestmove')) {
+      this.searchInFlight = false;
+
       if (this.waitingForStop) {
         this.waitingForStop = false;
         const resolvers = this.stopResolvers.splice(0);
@@ -173,6 +232,11 @@ export class StockfishEngineManager {
         return;
       }
 
+      if (!this.acceptingOutput || !this.activeResolve) {
+        return;
+      }
+
+      this.acceptingOutput = false;
       const match = line.match(/^bestmove\s+(\S+)/);
       const bestMoveUci = match && match[1] !== '(none)' ? match[1] : null;
       const sortedLines = Array.from(this.activeLines.values()).sort((a, b) => a.multipv - b.multipv);
@@ -192,12 +256,12 @@ export class StockfishEngineManager {
       if (!this.isFallbackMode) {
         this.setStatus(this.status === 'analyzing' ? 'ready-wasm' : this.status);
       }
-      if (res) res(finalAnalysis);
+      res(finalAnalysis);
       return;
     }
 
     if (line.startsWith('info ')) {
-      if (this.waitingForStop || !this.activeResolve) return;
+      if (this.waitingForStop || !this.acceptingOutput || !this.activeResolve) return;
       const parsed = parseUciInfoLine(line, this.activeFen);
       if (!parsed) return;
 
@@ -219,52 +283,65 @@ export class StockfishEngineManager {
   }
 
   public async stopCurrentSearch(): Promise<void> {
-    if (!this.worker || !this.activeResolve) {
-      if (this.activeResolve) {
-        const res = this.activeResolve;
-        this.activeResolve = null;
-        this.activeReject = null;
-        this.onUpdateCb = null;
-        const sortedLines = Array.from(this.activeLines.values()).sort((a, b) => a.multipv - b.multipv);
-        res({
-          fen: this.activeFen,
-          depth: this.activeDepth,
-          lines: sortedLines,
-          bestMoveUci: sortedLines[0]?.pvUci[0] || null,
-        });
-      }
+    if (this.activeResolve) {
+      // Resolve previous caller immediately with partial results
+      const prevResolve = this.activeResolve;
+      const prevFen = this.activeFen;
+      const prevDepth = this.activeDepth;
+      const prevLines = Array.from(this.activeLines.values()).sort((a, b) => a.multipv - b.multipv);
+      this.activeResolve = null;
+      this.activeReject = null;
+      this.onUpdateCb = null;
+      this.acceptingOutput = false;
+      prevResolve({
+        fen: prevFen,
+        depth: prevDepth,
+        lines: prevLines,
+        bestMoveUci: prevLines[0]?.pvUci[0] || null,
+      });
+    } else {
+      this.acceptingOutput = false;
+      this.onUpdateCb = null;
+    }
+
+    if (!this.worker) return;
+
+    // If a stop handshake is already running, wait for it instead of returning early
+    if (this.stopPromise) {
+      await this.stopPromise;
       return;
     }
 
-    // Resolve previous caller immediately with partial results
-    const prevResolve = this.activeResolve;
-    const prevFen = this.activeFen;
-    const prevDepth = this.activeDepth;
-    const prevLines = Array.from(this.activeLines.values()).sort((a, b) => a.multipv - b.multipv);
-    this.activeResolve = null;
-    this.activeReject = null;
-    this.onUpdateCb = null;
-    prevResolve({
-      fen: prevFen,
-      depth: prevDepth,
-      lines: prevLines,
-      bestMoveUci: prevLines[0]?.pvUci[0] || null,
-    });
+    if (!this.searchInFlight && !this.waitingForStop) {
+      return;
+    }
 
     this.waitingForStop = true;
-    this.worker.postMessage('stop');
+    let promise: Promise<void> | null = null;
+    promise = (async () => {
+      try {
+        this.worker?.postMessage('stop');
+        await Promise.race([
+          new Promise<void>((resolve) => {
+            this.stopResolvers.push(resolve);
+          }),
+          new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+        ]);
+        // Drain any remaining worker work with an explicit isready/readyok fence
+        await this.waitForReady(1500);
+      } finally {
+        this.waitingForStop = false;
+        this.searchInFlight = false;
+        const staleResolvers = this.stopResolvers.splice(0);
+        staleResolvers.forEach((r) => r());
+        if (this.stopPromise === promise) {
+          this.stopPromise = null;
+        }
+      }
+    })();
 
-    await Promise.race([
-      new Promise<void>((resolve) => {
-        this.stopResolvers.push(resolve);
-      }),
-      new Promise<void>((resolve) =>
-        setTimeout(() => {
-          this.waitingForStop = false;
-          resolve();
-        }, 450)
-      ),
-    ]);
+    this.stopPromise = promise;
+    await promise;
   }
 
   public async analyzePosition(
@@ -275,11 +352,22 @@ export class StockfishEngineManager {
       limitStrength?: boolean;
       uciElo?: number;
       skillLevel?: number;
+      deterministic?: boolean;
+      bypassCache?: boolean;
       onUpdate?: (analysis: PositionAnalysis) => void;
     } = {}
   ): Promise<PositionAnalysis> {
     const depth = options.depth ?? 15;
     const multiPv = options.multiPv ?? 3;
+    const useCache = !options.limitStrength && !options.bypassCache;
+
+    if (useCache) {
+      const cached = this.getCachedAnalysis(fen, depth, multiPv);
+      if (cached) {
+        options.onUpdate?.(cached);
+        return cached;
+      }
+    }
 
     await this.ensureReady();
     const searchId = ++this.currentSearchId;
@@ -328,28 +416,50 @@ export class StockfishEngineManager {
       };
     }
 
+    // Apply UCI options and fence with isready/readyok before opening output gate
+    if (options.limitStrength) {
+      const skill = Math.min(20, Math.max(0, Math.round(options.skillLevel ?? 10)));
+      const uciElo = Math.min(3190, Math.max(1320, Math.round(options.uciElo ?? 1500)));
+      this.worker.postMessage(`setoption name Skill Level value ${skill}`);
+      this.worker.postMessage('setoption name UCI_LimitStrength value true');
+      this.worker.postMessage(`setoption name UCI_Elo value ${uciElo}`);
+    } else {
+      // Always reset to full strength so AI gameplay settings never leak into Review or Spectator analysis
+      this.worker.postMessage('setoption name Skill Level value 20');
+      this.worker.postMessage('setoption name UCI_LimitStrength value false');
+      if (options.deterministic) {
+        this.worker.postMessage('setoption name Clear Hash');
+      }
+    }
+    this.worker.postMessage(`setoption name MultiPV value ${multiPv}`);
+    await this.waitForReady(1500);
+
+    if (searchId !== this.currentSearchId || !this.worker) {
+      return {
+        fen,
+        depth: 0,
+        lines: [],
+        bestMoveUci: null,
+      };
+    }
+
     return new Promise<PositionAnalysis>((resolve, reject) => {
       this.activeFen = fen;
       this.activeLines = new Map();
       this.activeDepth = 0;
-      this.activeResolve = resolve;
+      this.activeResolve = (result) => {
+        if (!options.limitStrength && result.depth >= depth && result.lines.length > 0) {
+          this.setCachedAnalysis(fen, depth, multiPv, result);
+        }
+        resolve(result);
+      };
       this.activeReject = reject;
       this.onUpdateCb = options.onUpdate || null;
       this.waitingForStop = false;
+      this.searchInFlight = true;
+      this.acceptingOutput = true;
 
       if (this.worker) {
-        if (options.limitStrength) {
-          const skill = Math.min(20, Math.max(0, Math.round(options.skillLevel ?? 10)));
-          const uciElo = Math.min(3190, Math.max(1320, Math.round(options.uciElo ?? 1500)));
-          this.worker.postMessage(`setoption name Skill Level value ${skill}`);
-          this.worker.postMessage('setoption name UCI_LimitStrength value true');
-          this.worker.postMessage(`setoption name UCI_Elo value ${uciElo}`);
-        } else {
-          // Always reset to full strength so AI gameplay settings never leak into Review or Spectator analysis
-          this.worker.postMessage('setoption name Skill Level value 20');
-          this.worker.postMessage('setoption name UCI_LimitStrength value false');
-        }
-        this.worker.postMessage(`setoption name MultiPV value ${multiPv}`);
         this.worker.postMessage(`position fen ${fen}`);
         this.worker.postMessage(`go depth ${depth}`);
       }
