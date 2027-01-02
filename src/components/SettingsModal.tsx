@@ -402,9 +402,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <header className="flex items-center justify-between gap-4 px-5 py-3 border-b border-[var(--border-subtle)]/75 bg-[var(--bg-elevated)]/80 shrink-0">
           <div className="min-w-0">
             <h2 className="text-base font-bold text-[var(--text-primary)]">系统设置</h2>
-            <p className="text-xs text-[var(--text-muted)] truncate">
-              修改后需点击保存生效
-            </p>
           </div>
           <button
             type="button"
@@ -1042,7 +1039,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               aria-hidden="true"
             />
             <span className={isDirty ? 'font-medium text-[var(--text-primary)]' : 'text-[var(--text-muted)]'}>
-              {isDirty ? '修改后需点击保存生效' : '已保存'}
+              {isDirty ? '未保存' : '已保存'}
             </span>
           </div>
 
@@ -1105,7 +1102,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="flex-1 min-w-0 flex flex-col">
               <h4 className="text-sm font-semibold leading-snug text-[var(--text-primary)]">重置设置</h4>
               <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-                将所有设置恢复为默认值？修改后需点击保存生效。
+                将所有设置恢复为默认值？
               </p>
               <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
                 <button
