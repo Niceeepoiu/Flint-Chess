@@ -261,7 +261,7 @@ export const SettingsModelListbox: React.FC<SettingsModelListboxProps> = ({
             data-testid="settings-ai-model-listbox"
             aria-label="选择可用模型"
             tabIndex={-1}
-            className={`settings-listbox ${pos.placement === 'top' ? 'is-top' : 'is-bottom'}`}
+            className={`settings-listbox custom-scrollbar ${pos.placement === 'top' ? 'is-top' : 'is-bottom'}`}
             style={{
               top: pos.top,
               left: pos.left,

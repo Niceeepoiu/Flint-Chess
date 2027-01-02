@@ -59,6 +59,7 @@ import {
 } from '../utils/chessLogic';
 import { sharedStockfish } from '../utils/stockfishEngine';
 import { playMoveFeedback } from '../utils/sound';
+import { useAnimatedPresence, useAnimatedValue } from '../hooks/useAnimatedPresence';
 import {
   CUSTOM_INCREMENT_MAX,
   CUSTOM_INCREMENT_MIN,
@@ -399,6 +400,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
   const [spectatorsExpanded, setSpectatorsExpanded] = useState(false);
   const [chatInput, setChatInput] = useState('');
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const roomModalPresence = useAnimatedValue(roomModalMode, 140);
+  const creatingRoomPresence = useAnimatedPresence(creatingRoom, 140);
+  const joiningRoomPresence = useAnimatedValue(joiningRoom, 140);
+  const nicknameModalPresence = useAnimatedValue(pendingNicknameAction, 140);
+  const duplicateModalPresence = useAnimatedValue(duplicateConflict, 140);
 
   // Local display tick for smooth LAN clocks
   const [clockNow, setClockNow] = useState(() => Date.now());
@@ -1097,19 +1104,25 @@ export const PlayView: React.FC<PlayViewProps> = ({
     );
   };
 
-  const isEditRoomModal = roomModalMode === 'edit';
-  const roomConfigModal = roomModalMode ? (
+  const isEditRoomModal = roomModalPresence.value === 'edit';
+  const roomConfigModal = roomModalPresence.value ? (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={isEditRoomModal ? '房间设置' : '创建房间设置'}
       data-testid={isEditRoomModal ? 'lan-room-settings-modal' : 'lan-create-modal'}
-      className="lan-modal-backdrop"
+      className={`lan-modal-backdrop ${
+        roomModalPresence.isExiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop-in'
+      }`}
       onClick={(e) => {
-        if (e.target === e.currentTarget) setRoomModalMode(null);
+        if (!roomModalPresence.isExiting && e.target === e.currentTarget) setRoomModalMode(null);
       }}
     >
-      <div className="lan-modal-card lan-modal-wide animate-modal-in">
+      <div
+        className={`lan-modal-card lan-modal-wide ${
+          roomModalPresence.isExiting ? 'animate-modal-out' : 'animate-modal-in'
+        }`}
+      >
         <div className="lan-modal-header">
           <h2 className="lan-modal-title-sans">{isEditRoomModal ? '房间设置' : '创建房间设置'}</h2>
           <button
@@ -2989,15 +3002,21 @@ export const PlayView: React.FC<PlayViewProps> = ({
       {roomConfigModal}
 
       {/* Creating Room Loading Overlay */}
-      {creatingRoom && (
+      {creatingRoomPresence.rendered && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="正在创建房间"
           data-testid="lan-creating-overlay"
-          className="lan-modal-backdrop"
+          className={`lan-modal-backdrop ${
+            creatingRoomPresence.isExiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop-in'
+          }`}
         >
-          <div className="lan-modal-card lan-joining-card animate-modal-in">
+          <div
+            className={`lan-modal-card lan-joining-card ${
+              creatingRoomPresence.isExiting ? 'animate-modal-out' : 'animate-modal-in'
+            }`}
+          >
             <Loader2 size={22} className="lan-spinner" aria-hidden="true" />
             <h2 className="lan-joining-title">正在创建房间…</h2>
             <p className="lan-joining-subtitle">正在分配房间号并建立联机通道</p>
@@ -3014,20 +3033,26 @@ export const PlayView: React.FC<PlayViewProps> = ({
       )}
 
       {/* Joining Room Loading Overlay */}
-      {joiningRoom && (
+      {joiningRoomPresence.value && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={joiningRoom.role === 'spectator' ? '正在进入观战席' : '正在进入房间'}
+          aria-label={joiningRoomPresence.value.role === 'spectator' ? '正在进入观战席' : '正在进入房间'}
           data-testid="lan-joining-overlay"
-          className="lan-modal-backdrop"
+          className={`lan-modal-backdrop ${
+            joiningRoomPresence.isExiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop-in'
+          }`}
         >
-          <div className="lan-modal-card lan-joining-card animate-modal-in">
+          <div
+            className={`lan-modal-card lan-joining-card ${
+              joiningRoomPresence.isExiting ? 'animate-modal-out' : 'animate-modal-in'
+            }`}
+          >
             <Loader2 size={22} className="lan-spinner" aria-hidden="true" />
             <h2 className="lan-joining-title">
-              {joiningRoom.role === 'spectator' ? '正在进入观战席…' : '正在进入房间…'}
+              {joiningRoomPresence.value.role === 'spectator' ? '正在进入观战席…' : '正在进入房间…'}
             </h2>
-            <p className="lan-joining-subtitle tabular-nums">房间号 #{joiningRoom.roomId}</p>
+            <p className="lan-joining-subtitle tabular-nums">房间号 #{joiningRoomPresence.value.roomId}</p>
             <button
               type="button"
               className="lan-btn lan-btn-sm"
@@ -3041,18 +3066,26 @@ export const PlayView: React.FC<PlayViewProps> = ({
       )}
 
       {/* Required Nickname Modal when user has not set a nickname */}
-      {pendingNicknameAction && (
+      {nicknameModalPresence.value && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="设置昵称"
           data-testid="lan-nickname-modal"
-          className="lan-modal-backdrop"
+          className={`lan-modal-backdrop ${
+            nicknameModalPresence.isExiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop-in'
+          }`}
           onClick={(e) => {
-            if (e.target === e.currentTarget) setPendingNicknameAction(null);
+            if (!nicknameModalPresence.isExiting && e.target === e.currentTarget) {
+              setPendingNicknameAction(null);
+            }
           }}
         >
-          <div className="lan-modal-card animate-modal-in">
+          <div
+            className={`lan-modal-card ${
+              nicknameModalPresence.isExiting ? 'animate-modal-out' : 'animate-modal-in'
+            }`}
+          >
             <div className="lan-modal-header">
               <h2 className="lan-modal-title-sans">设置昵称</h2>
               <button
@@ -3107,18 +3140,26 @@ export const PlayView: React.FC<PlayViewProps> = ({
       )}
 
       {/* Duplicate Nickname Conflict Modal (ONLY triggered on real conflict!) */}
-      {duplicateConflict && (
+      {duplicateModalPresence.value && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="昵称冲突"
           data-testid="lan-duplicate-modal"
-          className="lan-modal-backdrop"
+          className={`lan-modal-backdrop ${
+            duplicateModalPresence.isExiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop-in'
+          }`}
           onClick={(e) => {
-            if (e.target === e.currentTarget) clearDuplicateConflict();
+            if (!duplicateModalPresence.isExiting && e.target === e.currentTarget) {
+              clearDuplicateConflict();
+            }
           }}
         >
-          <div className="lan-modal-card animate-modal-in">
+          <div
+            className={`lan-modal-card ${
+              duplicateModalPresence.isExiting ? 'animate-modal-out' : 'animate-modal-in'
+            }`}
+          >
             <div className="lan-modal-header">
               <h2 className="lan-modal-title-sans">昵称已被占用</h2>
               <button
@@ -3135,11 +3176,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
               onSubmit={(e) => {
                 e.preventDefault();
                 const next = retryNickname.trim();
-                if (!next) return;
+                if (!next || !duplicateConflict || duplicateModalPresence.isExiting) return;
                 joinRoom(duplicateConflict.roomId, duplicateConflict.role, next);
               }}
             >
-              <p className="lan-conflict-hint">{duplicateConflict.message}</p>
+              <p className="lan-conflict-hint">{duplicateModalPresence.value.message}</p>
               <div className="lan-field">
                 <label htmlFor="lan-retry-nickname" className="lan-field-label">
                   新昵称

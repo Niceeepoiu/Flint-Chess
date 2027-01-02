@@ -48,6 +48,7 @@ import {
 } from '../utils/aiCommentary';
 import { ChessPieceSvg } from './ChessPieces';
 import { SettingsModelListbox } from './SettingsModelListbox';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 
 type SettingsCategoryId = 'appearance' | 'engine' | 'ai';
 
@@ -130,6 +131,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const modelFetchAbortRef = useRef<AbortController | null>(null);
   const modalContainerRef = useRef<HTMLDivElement | null>(null);
 
+  const modalPresence = useAnimatedPresence(open, 140);
+  const resetConfirmPresence = useAnimatedPresence(open && confirmResetOpen, 140);
+  const closeConfirmPresence = useAnimatedPresence(open && confirmCloseOpen, 140);
+
   // Snapshot settings cleanly whenever modal opens so edits stay isolated in draft
   useEffect(() => {
     if (open) {
@@ -199,7 +204,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, isDirty, confirmCloseOpen, confirmResetOpen, onClose]);
 
-  if (!open) return null;
+  if (!modalPresence.rendered) return null;
 
   const isDraftDark = draftSettings.theme === 'dark';
 
@@ -381,12 +386,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       aria-modal="true"
       aria-label="系统设置"
       data-testid="settings-modal"
-      className="fixed inset-0 z-50 bg-black/28 dark:bg-black/48 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4"
+      className={`fixed inset-0 z-50 bg-black/28 dark:bg-black/48 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4 ${
+        modalPresence.isExiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop-in'
+      }`}
       onClick={(e) => {
-        if (e.target === e.currentTarget) handleRequestClose();
+        if (!modalPresence.isExiting && e.target === e.currentTarget) handleRequestClose();
       }}
     >
-      <div className="animate-modal-in relative w-[92vw] h-[88vh] max-w-6xl rounded-xl bg-[var(--bg-panel)] border border-black/10 dark:border-white/10 shadow-lg flex flex-col overflow-hidden">
+      <div
+        className={`relative w-[92vw] h-[88vh] max-w-6xl rounded-xl bg-[var(--bg-panel)] border border-black/10 dark:border-white/10 shadow-lg flex flex-col overflow-hidden ${
+          modalPresence.isExiting ? 'animate-modal-out' : 'animate-modal-in'
+        }`}
+      >
         {/* Top Header */}
         <header className="flex items-center justify-between gap-4 px-5 py-3 border-b border-[var(--border-subtle)]/75 bg-[var(--bg-elevated)]/80 shrink-0">
           <div className="min-w-0">
@@ -411,7 +422,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* Navigation Rail */}
           <nav
             aria-label="设置分类"
-            className="flex md:flex-col gap-1 p-2.5 md:p-3 md:w-60 shrink-0 border-b md:border-b-0 md:border-r border-[var(--border-subtle)]/75 bg-[var(--bg-app)] overflow-x-auto md:overflow-y-auto"
+            className="custom-scrollbar flex md:flex-col gap-1 p-2.5 md:p-3 md:w-60 shrink-0 border-b md:border-b-0 md:border-r border-[var(--border-subtle)]/75 bg-[var(--bg-app)] overflow-x-auto md:overflow-y-auto"
           >
             {CATEGORIES.map((cat) => {
               const Icon = cat.icon;
@@ -448,7 +459,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </nav>
 
           {/* Main Scrollable Settings Content */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6">
+          <div className="custom-scrollbar flex-1 min-h-0 overflow-y-auto p-5 sm:p-6">
             {activeCategory === 'appearance' && (
               <div data-testid="settings-panel-appearance" className="max-w-3xl space-y-6">
                 <div>
@@ -1074,91 +1085,99 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       </div>
 
       {/* Confirm Reset Dialog Overlay */}
-      {confirmResetOpen && (
+      {resetConfirmPresence.rendered && (
         <div
           data-testid="settings-confirm-reset-dialog"
           role="alertdialog"
           aria-modal="true"
-          className="fixed inset-0 z-[60] bg-black/28 dark:bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+          className={`fixed inset-0 z-[60] bg-black/28 dark:bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4 ${
+            resetConfirmPresence.isExiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop-in'
+          }`}
         >
-          <div className="animate-modal-in w-full max-w-sm rounded-xl border border-black/10 dark:border-white/10 bg-[var(--bg-panel)] shadow-md p-4 space-y-3">
-            <div className="flex items-start gap-2.5">
-              <div className="w-7 h-7 rounded-md bg-[#b57c3a]/12 dark:bg-[#c89652]/16 text-[#9a672b] dark:text-[#d4a562] flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
-              </div>
-              <div className="space-y-0.5 min-w-0">
-                <h4 className="text-sm font-semibold leading-snug text-[var(--text-primary)]">重置设置</h4>
-                <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                  将所有设置恢复为默认值？修改后需点击保存生效。
-                </p>
-              </div>
+          <div
+            className={`w-full max-w-sm rounded-xl border border-black/10 dark:border-white/10 bg-[var(--bg-panel)] shadow-md p-5 flex items-start gap-4 ${
+              resetConfirmPresence.isExiting ? 'animate-modal-out' : 'animate-modal-in'
+            }`}
+          >
+            <div className="w-8 h-8 rounded-lg bg-[#b57c3a]/12 dark:bg-[#c89652]/16 text-[#9a672b] dark:text-[#d4a562] flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-4 h-4" aria-hidden="true" />
             </div>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmResetOpen(false)}
-                className="inline-flex items-center justify-center h-8 px-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer whitespace-nowrap"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                data-testid="settings-confirm-reset-yes"
-                onClick={handleConfirmReset}
-                className="inline-flex items-center justify-center h-8 px-3 rounded-md bg-[#b84a45] hover:bg-[#a23f3a] dark:bg-[#a64440] dark:hover:bg-[#b84e49] text-xs font-semibold text-[#faf9f7] transition-colors duration-150 cursor-pointer whitespace-nowrap"
-              >
-                确认重置
-              </button>
+            <div className="flex-1 min-w-0 flex flex-col">
+              <h4 className="text-sm font-semibold leading-snug text-[var(--text-primary)]">重置设置</h4>
+              <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                将所有设置恢复为默认值？修改后需点击保存生效。
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetOpen(false)}
+                  className="inline-flex items-center justify-center h-8 px-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer whitespace-nowrap"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  data-testid="settings-confirm-reset-yes"
+                  onClick={handleConfirmReset}
+                  className="inline-flex items-center justify-center h-8 px-3 rounded-md bg-[#b84a45] hover:bg-[#a23f3a] dark:bg-[#a64440] dark:hover:bg-[#b84e49] text-xs font-semibold text-[#faf9f7] transition-colors duration-150 cursor-pointer whitespace-nowrap"
+                >
+                  确认重置
+                </button>
+              </div>
             </div>
           </div>
         </div>
       )}
 
       {/* Unsaved Changes Close Intercept Overlay */}
-      {confirmCloseOpen && (
+      {closeConfirmPresence.rendered && (
         <div
           data-testid="settings-confirm-close-dialog"
           role="alertdialog"
           aria-modal="true"
-          className="fixed inset-0 z-[60] bg-black/28 dark:bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+          className={`fixed inset-0 z-[60] bg-black/28 dark:bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4 ${
+            closeConfirmPresence.isExiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop-in'
+          }`}
         >
-          <div className="animate-modal-in w-full max-w-md rounded-xl border border-black/10 dark:border-white/10 bg-[var(--bg-panel)] shadow-md p-4 space-y-3">
-            <div className="flex items-start gap-2.5">
-              <div className="w-7 h-7 rounded-md bg-[#b57c3a]/12 dark:bg-[#c89652]/16 text-[#9a672b] dark:text-[#d4a562] flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
-              </div>
-              <div className="space-y-0.5 min-w-0">
-                <h4 className="text-sm font-semibold leading-snug text-[var(--text-primary)]">有未保存的更改</h4>
-                <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                  当前有未保存的更改，是否保存后关闭？
-                </p>
-              </div>
+          <div
+            className={`w-full max-w-md rounded-xl border border-black/10 dark:border-white/10 bg-[var(--bg-panel)] shadow-md p-5 flex items-start gap-4 ${
+              closeConfirmPresence.isExiting ? 'animate-modal-out' : 'animate-modal-in'
+            }`}
+          >
+            <div className="w-8 h-8 rounded-lg bg-[#b57c3a]/12 dark:bg-[#c89652]/16 text-[#9a672b] dark:text-[#d4a562] flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-4 h-4" aria-hidden="true" />
             </div>
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                data-testid="settings-close-cancel-btn"
-                onClick={() => setConfirmCloseOpen(false)}
-                className="inline-flex items-center justify-center h-8 px-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer whitespace-nowrap"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                data-testid="settings-close-discard-btn"
-                onClick={handleDiscardAndClose}
-                className="inline-flex items-center justify-center h-8 px-3 rounded-md border border-[#b84a45]/35 bg-[#b84a45]/10 hover:bg-[#b84a45]/18 text-xs font-semibold text-[#9e3c37] dark:text-[#e08a85] transition-colors duration-150 cursor-pointer whitespace-nowrap"
-              >
-                放弃更改
-              </button>
-              <button
-                type="button"
-                data-testid="settings-close-save-btn"
-                onClick={handleSaveAndClose}
-                className="inline-flex items-center justify-center h-8 px-3 rounded-md bg-[var(--accent-green)] hover:bg-[var(--accent-green-hover)] text-xs font-semibold text-[#faf9f7] transition-colors duration-150 cursor-pointer whitespace-nowrap"
-              >
-                保存并关闭
-              </button>
+            <div className="flex-1 min-w-0 flex flex-col">
+              <h4 className="text-sm font-semibold leading-snug text-[var(--text-primary)]">有未保存的更改</h4>
+              <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                当前有未保存的更改，是否保存后关闭？
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  data-testid="settings-close-cancel-btn"
+                  onClick={() => setConfirmCloseOpen(false)}
+                  className="inline-flex items-center justify-center h-8 px-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 cursor-pointer whitespace-nowrap"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  data-testid="settings-close-discard-btn"
+                  onClick={handleDiscardAndClose}
+                  className="inline-flex items-center justify-center h-8 px-3 rounded-md border border-[#b84a45]/35 bg-[#b84a45]/10 hover:bg-[#b84a45]/18 text-xs font-semibold text-[#9e3c37] dark:text-[#e08a85] transition-colors duration-150 cursor-pointer whitespace-nowrap"
+                >
+                  放弃更改
+                </button>
+                <button
+                  type="button"
+                  data-testid="settings-close-save-btn"
+                  onClick={handleSaveAndClose}
+                  className="inline-flex items-center justify-center h-8 px-3 rounded-md bg-[var(--accent-green)] hover:bg-[var(--accent-green-hover)] text-xs font-semibold text-[#faf9f7] transition-colors duration-150 cursor-pointer whitespace-nowrap"
+                >
+                  保存并关闭
+                </button>
+              </div>
             </div>
           </div>
         </div>

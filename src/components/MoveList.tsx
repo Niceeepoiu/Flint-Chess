@@ -153,7 +153,7 @@ const MoveListInner: React.FC<MoveListProps> = ({
         </div>
       )}
 
-      <div data-testid="move-list" className="flex-1 overflow-y-auto px-1.5 py-1 space-y-0.5">
+      <div data-testid="move-list" className="custom-scrollbar flex-1 overflow-y-auto px-1.5 py-1 space-y-0.5">
         {rows.length === 0 ? (
           <div className="py-8 text-center text-xs text-[var(--text-muted)]">暂无走法记录</div>
         ) : (

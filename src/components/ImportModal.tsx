@@ -12,6 +12,7 @@ import {
   fetchChessComLatestGames,
   fetchLichessPublicGames,
 } from '../utils/publicChessApi';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 
 const PAGE_SIZE = 20;
 
@@ -57,8 +58,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const chessComArchivesRef = useRef<string[]>([]);
   const chessComNextArchiveIdxRef = useRef<number>(-1);
   const queryVersionRef = useRef<number>(0);
+  const modalPresence = useAnimatedPresence(open, 140);
 
-  if (!open) return null;
+  if (!modalPresence.rendered) return null;
 
   const resetFetchedState = () => {
     queryVersionRef.current++;
@@ -274,7 +276,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
         <span>{heading}</span>
         <span className="font-mono-tabular">{games.length} 盘对局</span>
       </div>
-      <div className="max-h-[240px] overflow-y-auto divide-y divide-[var(--border-subtle)]/70">
+      <div className="custom-scrollbar max-h-[240px] overflow-y-auto divide-y divide-[var(--border-subtle)]/70">
         {games.map((g) => {
           const userOutcome = queriedUser ? resolveQueriedGameOutcome(g, queriedUser) : null;
           const outcomeClass =
@@ -383,12 +385,18 @@ export const ImportModal: React.FC<ImportModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="导入棋局"
-      className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+      className={`fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4 ${
+        modalPresence.isExiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop-in'
+      }`}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (!modalPresence.isExiting && e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="animate-modal-in w-full max-w-xl rounded-md bg-[var(--bg-panel)] border border-[var(--border-subtle)] shadow-xl overflow-hidden">
+      <div
+        className={`w-full max-w-xl rounded-md bg-[var(--bg-panel)] border border-[var(--border-subtle)] shadow-xl overflow-hidden ${
+          modalPresence.isExiting ? 'animate-modal-out' : 'animate-modal-in'
+        }`}
+      >
         {/* Modal Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-subtle)]">
           <h2 className="text-sm font-bold text-[var(--text-primary)]">导入对局进行复盘</h2>

@@ -17,6 +17,7 @@ import { CLASSIFICATION_META, getPremoveTargets, isValidPremoveMove } from '../u
 import { ChessPieceSvg } from './ChessPieces';
 import { ClassificationBadge } from './ClassificationBadge';
 import { EndgameKingBadge } from './EndgameKingBadge';
+import { useAnimatedValue } from '../hooks/useAnimatedPresence';
 
 interface ChessBoardProps {
   fen: string;
@@ -674,6 +675,7 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
     to: string;
     color: PieceColor;
   } | null>(null);
+  const promotionPresence = useAnimatedValue(interactive ? pendingPromotion : null, 140);
 
   const clearUserAnnotations = useCallback(() => {
     setUserHighlights((prev) => (Object.keys(prev).length === 0 ? prev : {}));
@@ -1607,24 +1609,37 @@ const ChessBoardInner: React.FC<ChessBoardProps> = ({
         )}
 
       {/* Pawn Promotion Picker Modal */}
-      {pendingPromotion && interactive && (
-        <div className="absolute inset-0 z-40 bg-black/50 flex items-center justify-center">
-          <div className="animate-modal-in bg-[var(--bg-panel)] border border-[var(--border-subtle)] rounded-md p-2 flex items-center gap-1.5 shadow-xl">
-            {(['q', 'r', 'b', 'n'] as PieceType[]).map((pt) => (
-              <button
-                key={pt}
-                type="button"
-                aria-label={`升变为 ${pt.toUpperCase()}`}
-                onClick={() => {
-                  const ok = onMove(pendingPromotion.from, pendingPromotion.to, pt);
-                  setPendingPromotion(null);
-                  if (ok) setSelectedSquare(null);
-                }}
-                className="w-12 h-12 rounded hover:bg-[var(--bg-hover)] flex items-center justify-center transition-colors cursor-pointer"
-              >
-                <ChessPieceSvg color={pendingPromotion.color} type={pt} className="w-11 h-11" />
-              </button>
-            ))}
+      {promotionPresence.value && (
+        <div
+          className={`absolute inset-0 z-40 bg-black/50 flex items-center justify-center ${
+            promotionPresence.isExiting ? 'animate-modal-backdrop-out' : 'animate-modal-backdrop-in'
+          }`}
+        >
+          <div
+            className={`bg-[var(--bg-panel)] border border-[var(--border-subtle)] rounded-md p-2 flex items-center gap-1.5 shadow-xl ${
+              promotionPresence.isExiting ? 'animate-modal-out' : 'animate-modal-in'
+            }`}
+          >
+            {(['q', 'r', 'b', 'n'] as PieceType[]).map((pt) => {
+              const promo = promotionPresence.value;
+              if (!promo) return null;
+              return (
+                <button
+                  key={pt}
+                  type="button"
+                  aria-label={`升变为 ${pt.toUpperCase()}`}
+                  onClick={() => {
+                    if (promotionPresence.isExiting) return;
+                    const ok = onMove(promo.from, promo.to, pt);
+                    setPendingPromotion(null);
+                    if (ok) setSelectedSquare(null);
+                  }}
+                  className="w-12 h-12 rounded hover:bg-[var(--bg-hover)] flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <ChessPieceSvg color={promo.color} type={pt} className="w-11 h-11" />
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
